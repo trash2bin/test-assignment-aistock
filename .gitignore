@@ -1,0 +1,23 @@
+# Секреты — никогда в git
+.env
+.env.*
+!.env.example
+shpargalka.md
+*.token
+
+# Рабочие данные сервиса
+data/
+logs/
+*.log
+stocksync
+stocksync.exe
+
+# Сборка и артефакты
+dist/
+*.zip
+
+# ОС / редакторы
+.DS_Store
+.idea/
+.vscode/
+.pi/
