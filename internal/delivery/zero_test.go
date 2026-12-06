@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -258,4 +259,21 @@ func sentAmounts(f *fakeSender) map[int64]int {
 		}
 	}
 	return amounts
+}
+
+// часы уехали назад: файл выглядит «из будущего», и защита от устаревшей выгрузки
+// выключается — обнулять по такому файлу нельзя.
+func TestFutureModTimeDoesNotLookFresh(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stocks.csv")
+	if err := os.WriteFile(path, []byte("баркод;остаток\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	future := time.Now().Add(2 * time.Hour)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	if got := staleWarning(path, time.Minute); got == "" {
+		t.Fatal("файл с временем из будущего признан свежим: обнуление сработает раньше срока")
+	}
 }

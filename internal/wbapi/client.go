@@ -19,7 +19,6 @@ import (
 
 const (
 	maxBodyLog      = 8 << 10
-	inlineBodyLog   = 4 << 10
 	maxResponseSize = 16 << 20
 )
 
@@ -173,16 +172,14 @@ func (c *Client) doJSON(ctx context.Context, lim *Limiter, method, rawURL string
 		"request_bytes", len(payload),
 		"response_bytes", len(body),
 	}
-	// Крупные тела (страницы каталога) держим на уровне debug: на info они вытесняют события остатков.
-	inline := len(payload) <= inlineBodyLog && len(body) <= inlineBodyLog
-	if inline {
-		attrs = append(attrs, "request", truncate(payload), "response", truncate(body))
-	}
+	// ТЗ требует логировать запрос и ответ целиком. На info тела обрезаем до 8 КБ,
+	// чтобы страницы каталога не вытесняли события остатков, а полный текст пишем на debug.
+	attrs = append(attrs, "request", truncate(payload), "response", truncate(body))
 	c.log.Info("wb request", attrs...)
-	if !inline {
+	if len(payload) > maxBodyLog || len(body) > maxBodyLog {
 		c.log.Debug("wb request body",
 			"method", method, "url", rawURL,
-			"request", truncate(payload), "response", truncate(body))
+			"request", string(payload), "response", string(body))
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests {

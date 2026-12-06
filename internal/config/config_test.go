@@ -199,6 +199,45 @@ func TestZeroConfirmationsValidation(t *testing.T) {
 	}
 }
 
+// блокнот Windows сохраняет .env с BOM: без снятия BOM первый ключ не применяется.
+func TestDotEnvWithBOMIsRead(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	body := append([]byte{0xEF, 0xBB, 0xBF}, []byte("WB_TOKEN=from-dotenv\nWB_WAREHOUSE_ID=918681\n")...)
+	if err := os.WriteFile(".env", body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WB_TOKEN", "")
+	t.Setenv("WB_WAREHOUSE_ID", "")
+	t.Setenv("STATE_PATH", filepath.Join(dir, "state.json"))
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Token != "from-dotenv" {
+		t.Fatalf("WB_TOKEN = %q, ожидалось from-dotenv: BOM попал в имя ключа", cfg.Token)
+	}
+}
+
+func TestDotEnvInlineCommentIsStripped(t *testing.T) {
+	cases := []struct{ line, want string }{
+		{"WB_TOKEN=abc123 # боевой токен", "abc123"},
+		{"WB_TOKEN=abc123\t# боевой токен", "abc123"},
+		{"WB_TOKEN=\"abc # не комментарий\"", "abc # не комментарий"},
+		{"WB_TOKEN=abc#5", "abc#5"},
+	}
+	for _, tc := range cases {
+		_, value, ok := parseDotEnvLine(tc.line)
+		if !ok {
+			t.Fatalf("%q не разобрана", tc.line)
+		}
+		if value != tc.want {
+			t.Errorf("%q → %q, ожидалось %q", tc.line, value, tc.want)
+		}
+	}
+}
+
 func TestLoadReadsDotEnv(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)

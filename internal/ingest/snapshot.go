@@ -5,6 +5,7 @@ package ingest
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -31,6 +32,7 @@ const (
 const (
 	encodingUTF8   = "utf-8"
 	encodingCP1251 = "windows-1251"
+	encodingUTF16  = "utf-16"
 
 	maxProblems    = 200
 	maxRawLen      = 120
@@ -133,7 +135,8 @@ func (s *Snapshot) addRowProblem(line int, level, reason, raw string) {
 		return
 	}
 	if len(raw) > maxRawLen {
-		raw = raw[:maxRawLen] + "..."
+		// режем по границе руны: иначе в отчёте оказывается половина символа
+		raw = strings.ToValidUTF8(raw[:maxRawLen], "") + "..."
 	}
 	s.Problems = append(s.Problems, Problem{Line: line, Level: level, Reason: reason, Raw: raw})
 }

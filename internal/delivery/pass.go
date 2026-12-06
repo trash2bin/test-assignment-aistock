@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -234,11 +235,23 @@ func (r *Runner) zeroMissing(snapshot *ingest.Snapshot, desired map[int64]int, p
 			continue
 		}
 		sentCount++
+		// размер мог прийти в выгрузке другим баркодом: сверяем по chrtId,
+		// а баркод оставляем на случай, когда каталог не знает эту позицию.
+		if _, ok := desired[item.ChrtID]; ok {
+			continue
+		}
 		if _, ok := present[item.Barcode]; !ok {
 			missing = append(missing, item.ChrtID)
 		}
 	}
 	if len(missing) == 0 {
+		// пропажа прошла: снимаем отметку, иначе следующая обрезка того же состава
+		// обнулится без второго подтверждения
+		if stored.MissingHash != "" || stored.MissingCount != 0 {
+			if err := r.store.SetMissing("", 0); err != nil {
+				r.log.Error("missing positions not saved", "error", err)
+			}
+		}
 		return
 	}
 	sort.Slice(missing, func(i, j int) bool { return missing[i] < missing[j] })
@@ -311,7 +324,8 @@ func (r *Runner) fullResyncDue() bool {
 	if last.IsZero() {
 		return true
 	}
-	return time.Since(last) >= r.opts.FullResync
+	// часы могли уехать назад: отметка из будущего не должна замораживать сверку
+	return time.Since(last) < 0 || time.Since(last) >= r.opts.FullResync
 }
 
 func (r *Runner) markResync() {
@@ -353,7 +367,7 @@ func (r *Runner) Run(ctx context.Context, signals <-chan Signal) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				r.Pass(ctx, string(signal))
+				r.safePass(ctx, string(signal))
 			}()
 
 			for running := true; running; {
@@ -367,8 +381,10 @@ func (r *Runner) Run(ctx context.Context, signals <-chan Signal) {
 					r.interrupted.Store(true)
 					<-done
 					r.interrupted.Store(false)
-					r.Pass(ctx, string(next))
-					return
+					r.safePass(ctx, string(next))
+					// выходим из ожидания текущего прохода, но планировщик продолжает работу:
+					// иначе первое же изменение файла во время прохода останавливает сервис
+					running = false
 				}
 			}
 
@@ -378,10 +394,21 @@ func (r *Runner) Run(ctx context.Context, signals <-chan Signal) {
 					return
 				}
 				r.authFailed.Store(false)
-				r.Pass(ctx, string(signal))
+				r.safePass(ctx, string(signal))
 			}
 		}
 	}
+}
+
+// паника в проходе не должна убивать процесс: состояние на диске валидно,
+// а следующий проход повторит работу.
+func (r *Runner) safePass(ctx context.Context, reason string) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			r.log.Error("pass panicked", "panic", rec, "stack", string(debug.Stack()))
+		}
+	}()
+	r.Pass(ctx, reason)
 }
 
 func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
@@ -454,7 +481,6 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 	if r.fullResyncDue() {
 		r.log.Info("full resync: all positions are resent", "interval", humanDuration(r.opts.FullResync))
 		sent = nil
-		r.markResync()
 		pass.Resync = true
 	}
 
@@ -466,8 +492,16 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 	for _, change := range changes {
 		r.queue.Push(Item{ChrtID: change.ChrtID, Barcode: change.Barcode, Amount: change.Amount, Class: ClassChange, Enqueued: now})
 	}
+	// в очереди могли остаться повторы с прошлого прохода: если выгрузка уже говорит другое,
+	// их нужно выбросить, а не отправлять устаревший остаток
+	r.queue.Retain(result.Desired)
 
 	r.drain(ctx, &pass)
+	// сверку отмечаем только после успешной отправки: упавшая должна повториться
+	// на следующем проходе, а не через FULL_RESYNC_INTERVAL
+	if pass.Resync && pass.Failed == 0 {
+		r.markResync()
+	}
 	return pass
 }
 
@@ -532,7 +566,14 @@ func barcodesOf(desired map[int64]int, catalog *mapping.Catalog) map[int64]strin
 }
 
 func (r *Runner) drain(ctx context.Context, pass *state.Pass) {
-	for {
+	// проход обязан закончиться: повтор, который не подтверждается, остаётся в очереди
+	// до следующего прохода. Иначе один проход крутится вечно и держит passMu.
+	limit := 2*r.queue.Len() + 8
+	for round := 0; ; round++ {
+		if round >= limit {
+			pass.Warnings = append(pass.Warnings, "повторы внутри прохода остановлены: остальное уйдёт следующим проходом")
+			return
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -580,6 +621,7 @@ func (r *Runner) sendBatch(ctx context.Context, items []*Item, pass *state.Pass)
 			r.log.Warn("batch failed, items requeued", "items", len(items), "error", err)
 		}
 		pass.Failed += len(items)
+		r.noteFailure(items, err)
 		r.requeue(items, ClassRetry)
 		return
 	}
@@ -631,7 +673,10 @@ func (r *Runner) applyOutcome(items []*Item, outcome wbapi.Outcome) {
 		if !ok {
 			stored = state.Item{ChrtID: item.ChrtID}
 		}
-		stored.Barcode = item.Barcode
+		// пустой баркод значит, что каталог не знает позицию: затирать им прежний нельзя
+		if item.Barcode != "" {
+			stored.Barcode = item.Barcode
+		}
 		stored.Desired = item.Amount
 		if _, ok := applied[item.ChrtID]; ok {
 			stored.Sent = item.Amount
@@ -642,6 +687,27 @@ func (r *Runner) applyOutcome(items []*Item, outcome wbapi.Outcome) {
 		if reason, rejected := outcome.Rejected[item.ChrtID]; rejected {
 			stored.Terminal = true
 			stored.LastError = reason
+		}
+		r.store.PutItem(stored)
+	}
+	if err := r.store.Save(); err != nil {
+		r.log.Error("state save failed", "error", err)
+	}
+}
+
+// сохраняет попытку и причину отказа: без них позиция молча висит в повторах,
+// и на странице не видно, что именно не проходит.
+func (r *Runner) noteFailure(items []*Item, err error) {
+	reason := err.Error()
+	for _, item := range items {
+		stored, ok := r.store.Item(item.ChrtID)
+		if !ok {
+			stored = state.Item{ChrtID: item.ChrtID, Barcode: item.Barcode}
+		}
+		stored.Attempts++
+		stored.LastError = reason
+		if item.Barcode != "" {
+			stored.Barcode = item.Barcode
 		}
 		r.store.PutItem(stored)
 	}
@@ -704,7 +770,9 @@ func (r *Runner) verify(ctx context.Context, items []*Item, pass *state.Pass) {
 
 	for _, item := range items {
 		actual, found := stocks[item.ChrtID]
-		if found && actual == item.Amount {
+		// нулевой остаток WB вправе не возвращать: отсутствие позиции при ожидаемом
+		// нуле считаем подтверждением, иначе обнулённые позиции шлются каждый проход
+		if (found && actual == item.Amount) || (!found && item.Amount == 0) {
 			pass.Verified++
 			continue
 		}

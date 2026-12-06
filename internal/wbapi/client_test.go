@@ -268,6 +268,44 @@ func TestRequestLogRecordHasNoToken(t *testing.T) {
 	}
 }
 
+// ТЗ п.7: каждый запрос и ответ целиком. Тело записи на 200 позиций больше прежнего
+// порога 4 КБ, и раньше уходило только на debug — то есть в лог по умолчанию не попадало.
+func TestBatchWriteBodyIsLoggedAtInfoLevel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+
+	buf := &bytes.Buffer{}
+	log := slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	client := New(Config{
+		Token:          "test-token",
+		MarketplaceURL: srv.URL,
+		CommonURL:      srv.URL,
+		ContentURL:     srv.URL,
+		HTTPTimeout:    5 * time.Second,
+		ConnectTimeout: 2 * time.Second,
+		MarketplaceRPS: 1000,
+		ContentRPS:     1000,
+	}, log)
+
+	items := make([]StockItem, 0, 200)
+	for i := 0; i < 200; i++ {
+		items = append(items, StockItem{ChrtID: int64(100000 + i), Amount: i})
+	}
+	if _, err := client.SetStocks(context.Background(), 918681, items); err != nil {
+		t.Fatalf("put stocks: %v", err)
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, `"msg":"wb request"`) {
+		t.Fatalf("нет записи о запросе: %s", out)
+	}
+	if !strings.Contains(out, `"request":"{\"stocks\":[{\"chrtId\":100000`) || !strings.Contains(out, "100199") {
+		t.Fatalf("тело запроса на 200 позиций не попало в лог на уровне info: %s", out)
+	}
+}
+
 func TestLargeBodyIsTruncatedAndMovedToDebug(t *testing.T) {
 	client, buf := testClientWithLog(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"stocks":[{"chrtId":111,"amount":2}],"pad":"` + strings.Repeat("x", maxBodyLog+100) + `"}`))

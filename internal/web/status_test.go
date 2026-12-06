@@ -93,17 +93,16 @@ func TestBuildHidesConfirmedPositionsFromProblems(t *testing.T) {
 	}
 }
 
-func TestHealthzReportsMissingFile(t *testing.T) {
+// отсутствие файла — штатный режим ТЗ: остатки обнуляются, сервис жив.
+// 503 здесь заставил бы Docker и systemd перезапускать здоровый сервис по кругу.
+func TestHealthzIsOkWhenFileIsMissing(t *testing.T) {
 	opts := testOptions(t)
 	opts.StocksPath = filepath.Join(t.TempDir(), "нет.csv")
 	server := testServer(t, opts, state.State{})
 
 	response := get(t, server, "/healthz")
-	if response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", response.StatusCode)
-	}
-	if !strings.Contains(readBody(t, response), "missing") {
-		t.Fatal("причина отказа не названа")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.StatusCode)
 	}
 }
 
@@ -437,5 +436,111 @@ func TestConfirmButtonShownWhenPaused(t *testing.T) {
 
 	if !strings.Contains(recorder.Body.String(), `data-action="confirm"`) {
 		t.Error("при включённой паузе кнопка подтверждения обязана быть")
+	}
+}
+
+// подтверждение можно дать настройкой CONFIRMED=true: страница обязана это учитывать,
+// иначе она говорит «не пишет», пока сервис пишет.
+func TestStatusHonoursConfirmedFromConfig(t *testing.T) {
+	opts := testOptions(t)
+	opts.Confirmed = true
+	server := testServer(t, opts, state.State{})
+
+	response := get(t, server, "/api/status")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", response.StatusCode)
+	}
+	var status Status
+	if err := json.Unmarshal([]byte(readBody(t, response)), &status); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !status.Mode.Confirmed {
+		t.Fatalf("подтверждение из настройки не учтено: %+v", status.Mode)
+	}
+	if status.Mode.DryRun {
+		t.Fatal("запись включена настройкой, а страница показывает пробный режим")
+	}
+}
+
+func TestActionRejectsHostRebinding(t *testing.T) {
+	server := testServerWithActions(t, testOptions(t), state.State{})
+
+	request := httptest.NewRequest(http.MethodPost, "/actions/pass", nil)
+	request.Host = "attacker.example"
+	request.Header.Set("Origin", "http://attacker.example")
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("чужой домен получил %d: подмена Host открывает кнопки записи", recorder.Code)
+	}
+}
+
+func TestPageForbidsFraming(t *testing.T) {
+	server := testServer(t, testOptions(t), state.State{})
+
+	response := get(t, server, "/")
+	if response.Header.Get("X-Frame-Options") == "" {
+		t.Fatal("страницу можно вставить в чужой iframe и подсунуть клик по кнопке записи")
+	}
+	if response.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("нет X-Content-Type-Options: nosniff")
+	}
+}
+
+func TestDirectoryInsteadOfExportIsNotTreatedAsFile(t *testing.T) {
+	opts := testOptions(t)
+	opts.StocksPath = t.TempDir()
+	status := Build(time.Now(), opts, state.State{})
+
+	if status.File.Exists && status.File.Error == "" {
+		t.Fatalf("каталог показан как выгрузка: %+v", status.File)
+	}
+}
+
+func TestFutureFileAgeIsNotNegative(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stocks.csv")
+	if err := os.WriteFile(path, []byte("баркод;остаток\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	future := time.Now().Add(89 * time.Minute)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	opts := testOptions(t)
+	opts.StocksPath = path
+
+	status := Build(time.Now(), opts, state.State{})
+	if status.File.AgeMinutes < 0 {
+		t.Fatalf("возраст выгрузки отрицательный: %d мин", status.File.AgeMinutes)
+	}
+}
+
+func TestNextPassIsNotInThePast(t *testing.T) {
+	opts := testOptions(t)
+	now := time.Now()
+	status := Build(now, opts, state.State{LastPass: &state.Pass{StartedAt: now.Add(-3 * time.Hour)}})
+
+	if status.NextPassMSK != "" {
+		parsed, err := time.ParseInLocation("02.01.2006 15:04", status.NextPassMSK, msk)
+		if err == nil && parsed.Before(now.Add(-time.Minute)) {
+			t.Fatalf("следующий проход в прошлом: %s при текущем %s",
+				status.NextPassMSK, now.In(msk).Format("02.01.2006 15:04"))
+		}
+	}
+}
+
+// проверка чтением выключена: страница не имеет права утверждать, что остатки подтверждены.
+func TestPageDoesNotClaimVerificationWhenDisabled(t *testing.T) {
+	opts := testOptions(t)
+	opts.VerifyAfterSend = false
+	handler := testServer(t, opts, state.State{})
+
+	body := readBody(t, get(t, handler, "/"))
+	if strings.Contains(body, "подтверждено чтением из WB") {
+		t.Fatal("проверка чтением выключена, а страница утверждает, что всё подтверждено")
+	}
+	if !strings.Contains(body, "VERIFY_AFTER_SEND=false") {
+		t.Fatal("причина не названа")
 	}
 }

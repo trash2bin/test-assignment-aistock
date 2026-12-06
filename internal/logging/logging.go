@@ -4,6 +4,7 @@ package logging
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -114,6 +115,14 @@ func (h *redactHandler) redactAttr(a slog.Attr) slog.Attr {
 	}
 	if a.Value.Kind() == slog.KindString {
 		return slog.String(a.Key, h.redact(a.Value.String()))
+	}
+	// ошибки и произвольные структуры печатаются как есть: токен мог прийти
+	// в тексте ответа WB, поэтому прогоняем их через маску строкой.
+	if a.Value.Kind() == slog.KindAny {
+		if err, ok := a.Value.Any().(error); ok {
+			return slog.String(a.Key, h.redact(err.Error()))
+		}
+		return slog.String(a.Key, h.redact(fmt.Sprint(a.Value.Any())))
 	}
 	return a
 }

@@ -24,9 +24,13 @@ type fakeSender struct {
 	batches [][]wbapi.StockItem
 	err     error
 	reject  map[int64]string
+	panicOn bool
 }
 
 func (f *fakeSender) Send(ctx context.Context, warehouse int64, items []wbapi.StockItem) (wbapi.Outcome, error) {
+	if f.panicOn {
+		panic("отправитель сломался")
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.batches = append(f.batches, append([]wbapi.StockItem(nil), items...))
@@ -114,6 +118,11 @@ func barcodeOf(i int) string {
 
 func testRunner(t *testing.T, csv string, opts Options) (*Runner, *fakeSender, *state.Store, *fakeCards) {
 	t.Helper()
+	return testRunnerCards(t, csv, opts, catalogCards(40))
+}
+
+func testRunnerCards(t *testing.T, csv string, opts Options, cards []wbapi.Card) (*Runner, *fakeSender, *state.Store, *fakeCards) {
+	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "stocks.csv")
 	if err := os.WriteFile(path, []byte(csv), 0o644); err != nil {
@@ -125,7 +134,7 @@ func testRunner(t *testing.T, csv string, opts Options) (*Runner, *fakeSender, *
 	}
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	source := &fakeCards{cards: catalogCards(40)}
+	source := &fakeCards{cards: cards}
 	refresher := mapping.NewRefresher(mapping.RefresherConfig{
 		Source: source,
 		TTL:    time.Hour,
@@ -760,6 +769,57 @@ func TestMissingBarcodeIsZeroed(t *testing.T) {
 	}
 }
 
+// у размера два баркода: в выгрузке второй, в состоянии канонический первый.
+// товар никуда не пропал, обнулять его нельзя.
+func TestOtherBarcodeOfSameSizeIsNotMissing(t *testing.T) {
+	cards := []wbapi.Card{{
+		NmID:  1,
+		Sizes: []wbapi.CardSize{{ChrtID: 101, SKUs: []string{"2000000000001", "2999999999999"}}},
+	}}
+	runner, sender, store, _ := testRunnerCards(t, csvOf("2999999999999;7"), Options{}, cards)
+	runner.Pass(context.Background(), "first")
+
+	pass := runner.Pass(context.Background(), "second")
+	for _, item := range sender.sent() {
+		if item.Amount == 0 {
+			t.Fatalf("товар есть в выгрузке, обнулять нельзя: %+v", sender.sent())
+		}
+	}
+	if pass.Zeroed != 0 {
+		t.Fatalf("обнулено %d позиций, хотя размер остался в выгрузке: %+v", pass.Zeroed, pass.Warnings)
+	}
+	if item, ok := store.Item(101); !ok || item.Sent != 7 {
+		t.Fatalf("в состоянии должен остаться остаток 7: %+v", item)
+	}
+}
+
+// состав пропавших подтверждается дважды. когда пропажа прошла, отметку нужно снять,
+// иначе следующая обрезка того же размера обнулится без второго подтверждения.
+func TestMissingConfirmationIsClearedWhenNothingIsMissing(t *testing.T) {
+	rows := make([]string, 0, 40)
+	for i := 0; i < 40; i++ {
+		rows = append(rows, barcodeOf(i)+";5")
+	}
+	runner, _, store, _ := testRunner(t, csvOf(rows...), Options{})
+	runner.Pass(context.Background(), "first")
+
+	if err := os.WriteFile(runner.opts.StocksPath, []byte(csvOf(rows[:5]...)), 0o644); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	runner.Pass(context.Background(), "truncated")
+	if store.Snapshot().MissingHash == "" {
+		t.Fatal("подготовка: состав пропавших должен запомниться")
+	}
+
+	if err := os.WriteFile(runner.opts.StocksPath, []byte(csvOf(rows...)), 0o644); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	runner.Pass(context.Background(), "restored")
+	if store.Snapshot().MissingHash != "" {
+		t.Fatal("пропажа прошла, а отметка осталась: следующая обрезка обнулится без подтверждения")
+	}
+}
+
 func TestMassDisappearanceNeedsConfirmation(t *testing.T) {
 	rows := make([]string, 0, 40)
 	for i := 0; i < 40; i++ {
@@ -826,5 +886,161 @@ func TestNeverZeroPolicyKeepsMissing(t *testing.T) {
 	}
 	if sent := sender.sent(); len(sent) != 2 {
 		t.Fatalf("второй проход не должен отправлять: %d", len(sent))
+	}
+}
+
+// паника внутри прохода не должна ронять сервис: состояние на диске валидно,
+// следующий проход обязан пройти.
+func TestPanicInPassDoesNotKillService(t *testing.T) {
+	runner, sender, _, _ := testRunner(t, csvOf(barcodeOf(0)+";5"), Options{})
+	sender.panicOn = true
+
+	runner.safePass(context.Background(), "panic")
+
+	sender.panicOn = false
+	if pass := runner.Pass(context.Background(), "next"); pass.Sent != 1 {
+		t.Fatalf("после паники проход не восстановился: %+v", pass)
+	}
+}
+
+// после прыжка часов назад отметка полной сверки оказывается в будущем.
+func TestFullResyncAfterClockJumpBack(t *testing.T) {
+	runner, _, store, _ := testRunner(t, csvOf(barcodeOf(0)+";5"), Options{FullResync: time.Hour})
+	if err := store.Update(func(st *state.State) {
+		st.LastFullResync = time.Now().Add(3 * time.Hour)
+	}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	if !runner.fullResyncDue() {
+		t.Fatal("полная сверка заморожена, пока часы не догонят отметку из будущего")
+	}
+}
+
+// файл меняется во время прохода: проход перезапускается, но планировщик
+// обязан продолжать брать следующие сигналы, иначе синхронизация умирает до рестарта.
+func TestRunKeepsPassingAfterInterrupt(t *testing.T) {
+	runner, _, store, _ := testRunner(t, csvOf(barcodeOf(0)+";5"), Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	signals := make(chan Signal, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		runner.Run(ctx, signals)
+	}()
+
+	signals <- Signal("first")
+	time.Sleep(20 * time.Millisecond)
+	signals <- Signal("file_changed")
+	time.Sleep(300 * time.Millisecond)
+	signals <- Signal("ticker")
+	time.Sleep(300 * time.Millisecond)
+
+	last := store.Snapshot().LastPass
+	if last == nil || last.Reason != "ticker" {
+		t.Fatalf("после прерывания прохода планировщик перестал брать сигналы: последний проход %+v", last)
+	}
+	cancel()
+	<-finished
+}
+
+// позиция ждала повтора со старым остатком, а файл тем временем вернулся к прежнему
+// значению: отправлять устаревший остаток нельзя, он может оказаться выше реального.
+func TestStaleQueuedAmountIsNotSent(t *testing.T) {
+	runner, sender, _, _ := testRunner(t, csvOf(barcodeOf(0)+";5"), Options{})
+	runner.Pass(context.Background(), "first")
+
+	runner.queue.Push(Item{ChrtID: 101, Barcode: barcodeOf(0), Amount: 7, Class: ClassChange})
+	before := len(sender.sent())
+
+	runner.Pass(context.Background(), "second")
+
+	for _, item := range sender.sent()[before:] {
+		if item.ChrtID == 101 && item.Amount != 5 {
+			t.Fatalf("ушёл устаревший остаток %d, в выгрузке 5", item.Amount)
+		}
+	}
+}
+
+// WB не подтверждает остаток чтением: проход обязан закончиться, а не крутить
+// одну и ту же позицию внутри себя, держа блокировку проходов.
+func TestPassFinishesWhenVerificationNeverConfirms(t *testing.T) {
+	runner, sender, _, _ := testRunner(t, csvOf(barcodeOf(0)+";5"), Options{VerifyAfterSend: true})
+	runner.verifier = &fakeVerifier{stocks: map[int64]int{}}
+	// повтор готов сразу: без ограничения проход уходит в бесконечный цикл
+	runner.opts.RetryInterval = 0
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner.Pass(context.Background(), "test")
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("проход не завершился: отправок %d", sender.calls())
+	}
+}
+
+// постоянная ошибка WB по позиции должна быть видна на странице: попытки и причина.
+// Повторять продолжаем (ТЗ п.6), но молча — нельзя.
+func TestPermanentFailureIsVisible(t *testing.T) {
+	runner, sender, store, _ := testRunner(t, csvOf(barcodeOf(0)+";5"), Options{})
+	sender.setErr(&wbapi.APIError{Status: http.StatusBadRequest, Message: "chrtId not found"})
+
+	runner.Pass(context.Background(), "first")
+	runner.Pass(context.Background(), "second")
+
+	item, ok := store.Item(100)
+	if !ok {
+		t.Fatal("позиция не сохранена")
+	}
+	if item.Attempts == 0 {
+		t.Fatal("попытки не считаются: на странице не видно, что позиция не проходит")
+	}
+	if item.LastError == "" {
+		t.Fatal("причина отказа не сохранена")
+	}
+}
+
+// нулевой остаток WB может не возвращать в ответе чтения: это не расхождение,
+// иначе обнулённые позиции переотправляются каждый проход.
+func TestVerifyAcceptsAbsentZeroPosition(t *testing.T) {
+	runner, _, _, _ := testRunner(t, csvOf(barcodeOf(0)+";5"), Options{VerifyAfterSend: true})
+	runner.verifier = &fakeVerifier{stocks: map[int64]int{100: 5}}
+	runner.Pass(context.Background(), "first")
+
+	if err := os.WriteFile(runner.opts.StocksPath, []byte(csvOf(barcodeOf(0)+";0")), 0o644); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	runner.verifier = &fakeVerifier{stocks: map[int64]int{}}
+	pass := runner.Pass(context.Background(), "zero")
+
+	if pass.Failed != 0 {
+		t.Fatalf("нулевой остаток не подтвердился, хотя WB мог его не вернуть: %+v", pass)
+	}
+	if pass.Verified != 1 {
+		t.Fatalf("обнуление не подтверждено: %+v", pass)
+	}
+}
+
+// полная сверка упала: её нельзя отмечать выполненной, иначе весь склад
+// не переотправится ещё FULL_RESYNC_INTERVAL.
+func TestFailedFullResyncIsRetried(t *testing.T) {
+	runner, sender, store, _ := testRunner(t, csvOf(barcodeOf(0)+";5"), Options{FullResync: time.Hour})
+	sender.setErr(&wbapi.APIError{Status: http.StatusInternalServerError, Message: "boom"})
+	runner.Pass(context.Background(), "first")
+
+	if !store.Snapshot().LastFullResync.IsZero() {
+		t.Fatal("упавшая сверка отмечена выполненной")
+	}
+
+	sender.setErr(nil)
+	pass := runner.Pass(context.Background(), "second")
+	if !pass.Resync {
+		t.Fatalf("после упавшей сверки проход должен остаться полной сверкой: %+v", pass)
 	}
 }

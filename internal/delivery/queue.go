@@ -70,6 +70,23 @@ func (q *Queue) Push(item Item) {
 	q.index[item.ChrtID] = &stored
 }
 
+// оставляет только то, что совпадает с текущим планом: пока позиция ждала повтора,
+// остаток в выгрузке мог измениться, и отправлять старое число нельзя.
+func (q *Queue) Retain(want map[int64]int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	kept := q.items[:0]
+	for _, item := range q.items {
+		if amount, ok := want[item.ChrtID]; !ok || amount != item.Amount {
+			delete(q.index, item.ChrtID)
+			continue
+		}
+		kept = append(kept, item)
+	}
+	q.items = kept
+}
+
 func (q *Queue) Len() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()

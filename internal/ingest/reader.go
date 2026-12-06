@@ -12,10 +12,15 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
 )
 
-var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+var (
+	utf8BOM    = []byte{0xEF, 0xBB, 0xBF}
+	utf16BOMLE = []byte{0xFF, 0xFE}
+	utf16BOMBE = []byte{0xFE, 0xFF}
+)
 
 // выгрузку перезаписывали прямо во время чтения: это повод повторить быстро,
 // а не считать файл сломанным навсегда.
@@ -71,10 +76,16 @@ func stableRead(before, after os.FileInfo, dataLen int) bool {
 		int64(dataLen) == after.Size()
 }
 
-// убирает BOM и, если байты не являются валидным UTF-8, читает файл как Windows-1251.
+// убирает BOM и подбирает кодировку: UTF-8, UTF-16 (1С умеет так выгружать) или Windows-1251.
 func decode(data []byte) (string, string) {
 	if bytes.HasPrefix(data, utf8BOM) {
 		return string(data[len(utf8BOM):]), encodingUTF8
+	}
+	if bytes.HasPrefix(data, utf16BOMLE) || bytes.HasPrefix(data, utf16BOMBE) {
+		decoder := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewDecoder()
+		if out, _, err := transform.Bytes(decoder, data); err == nil {
+			return string(out), encodingUTF16
+		}
 	}
 	if utf8.Valid(data) {
 		return string(data), encodingUTF8
@@ -105,13 +116,13 @@ func detectDelimiter(text string) (rune, string) {
 	return best, string(best)
 }
 
-// переводы строк CR без LF встречаются в выгрузках 1С: без нормализации весь файл
-// читается как одна строка заголовка, и склад обнуляется как «пустая выгрузка».
+// переводы строк CR без LF встречаются в выгрузках 1С. Встречаются и смешанные файлы,
+// поэтому нормализуем оба варианта: иначе остаток склеивается с баркодом следующей строки.
 func normalizeNewlines(text string) string {
-	if !strings.Contains(text, "\r") || strings.Contains(text, "\r\n") {
+	if !strings.Contains(text, "\r") {
 		return text
 	}
-	return strings.ReplaceAll(text, "\r", "\n")
+	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 }
 
 func firstNonEmptyLine(text string) string {

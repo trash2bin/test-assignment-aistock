@@ -134,7 +134,8 @@ func TestActionAcceptsSameOrigin(t *testing.T) {
 	server, handler := testActionServer(t, testActions(t))
 
 	request := httptest.NewRequest(http.MethodPost, "/actions/pass", nil)
-	request.Header.Set("Origin", "http://"+request.Host)
+	request.Host = "127.0.0.1:8080"
+	request.Header.Set("Origin", "http://127.0.0.1:8080")
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
 
@@ -271,7 +272,8 @@ func TestActionCheckNeverWrites(t *testing.T) {
 }
 
 func TestOpsEndpointReturnsJournal(t *testing.T) {
-	_, handler := testActionServer(t, testActions(t))
+	server, handler := testActionServer(t, testActions(t))
+	t.Cleanup(func() { waitIdle(t, server) })
 
 	response := post(t, handler, "/actions/confirm")
 	if response.StatusCode != http.StatusAccepted {

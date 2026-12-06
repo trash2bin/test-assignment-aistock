@@ -45,8 +45,9 @@ type Options struct {
 	Interval      time.Duration
 	StuckAfter    time.Duration
 	// запись запрещена настройкой DRY_RUN=true: кнопка подтверждения не сработает
-	Locked  bool
-	Runtime Runtime
+	Locked          bool
+	VerifyAfterSend bool
+	Runtime         Runtime
 }
 
 type Status struct {
@@ -66,10 +67,12 @@ type Status struct {
 	Pass      Running   `json:"pass"`
 	Ops       []Op      `json:"ops"`
 	CanAct    bool      `json:"canAct"`
-	Busy      bool      `json:"busy"`
-	Banners   []Banner  `json:"banners"`
-	Problems  []Problem `json:"problems"`
-	Counters  Counters  `json:"counters"`
+	// проверка чтением выключена: текст про «подтверждено» был бы неправдой
+	NoVerify bool      `json:"noVerify,omitempty"`
+	Busy     bool      `json:"busy"`
+	Banners  []Banner  `json:"banners"`
+	Problems []Problem `json:"problems"`
+	Counters Counters  `json:"counters"`
 }
 
 type Warehouse struct {
@@ -199,6 +202,7 @@ func Build(now time.Time, opts Options, snap state.State) Status {
 		Pass:         buildRunning(opts, now),
 	}
 	status.NextPassMSK = nextPass(opts, snap.LastPass)
+	status.NoVerify = !opts.VerifyAfterSend
 	status.Banners = buildBanners(opts, snap, status)
 	status.Health = worstLevel(status.Banners)
 	status.ReloadKey = reloadKey(status)
@@ -266,9 +270,14 @@ func buildFile(opts Options, now time.Time) File {
 		file.Error = err.Error()
 		return file
 	}
+	if info.IsDir() {
+		file.Error = "по этому пути каталог, а не файл выгрузки"
+		return file
+	}
 	file.Exists = true
 	file.ModifiedAt = formatMSK(info.ModTime())
-	file.AgeMinutes = int(now.Sub(info.ModTime()).Minutes())
+	// часы складской программы могут уйти вперёд: отрицательный возраст читается как ошибка
+	file.AgeMinutes = max(0, int(now.Sub(info.ModTime()).Minutes()))
 	file.SizeBytes = info.Size()
 	file.SizeText = humanBytes(info.Size())
 	file.Stale = opts.StaleAfter > 0 && now.Sub(info.ModTime()) > opts.StaleAfter
@@ -521,7 +530,12 @@ func nextPass(opts Options, pass *state.Pass) string {
 	if pass == nil || opts.Interval <= 0 || pass.StartedAt.IsZero() {
 		return ""
 	}
-	return formatMSK(pass.StartedAt.Add(opts.Interval))
+	next := pass.StartedAt.Add(opts.Interval)
+	// после простоя расписание из прошлого читается как сломанное
+	if next.Before(time.Now()) {
+		next = time.Now()
+	}
+	return formatMSK(next)
 }
 
 func humanBytes(size int64) string {

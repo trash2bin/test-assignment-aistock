@@ -182,3 +182,79 @@ func hasWarning(st *Store, substr string) bool {
 	}
 	return false
 }
+
+// сохранение могло оборваться между переименованиями: основной файл пропал, копия цела.
+func TestOpenRecoversWhenMainFileIsMissing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	if err := store.Confirm(); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	store.PutItem(Item{ChrtID: 101, Barcode: "b", Sent: 5})
+	// резервная копия — предыдущая версия, поэтому нужна ещё одна запись
+	if err := store.SetStreak(1); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	if err := os.Rename(path, path+".bak"); err != nil {
+		t.Fatalf("сломать основной файл: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	if !reopened.Confirmed() {
+		t.Fatal("подтверждение записи потеряно: сервис молча уйдёт в пробный режим")
+	}
+	if item, ok := reopened.Item(101); !ok || item.Sent != 5 {
+		t.Fatalf("позиции из резервной копии потеряны: %+v", item)
+	}
+}
+
+func TestNegativeStreakIsClampedOnLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	body := `{"version":1,"unreliableStreak":-7}`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	if got := store.Streak(); got != 0 {
+		t.Fatalf("streak = %d: отрицательный счётчик отложит обнуление на %d проходов", got, -got)
+	}
+}
+
+func TestNullStateIsReported(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(path, []byte("null"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	if len(store.Warnings()) == 0 {
+		t.Fatal("файл состояния подменён на null, но предупреждений нет")
+	}
+}
+
+// без права записи сервис менял бы остатки в WB, ничего не запоминая.
+func TestOpenRefusesReadOnlyDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(dir, 0o500); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	if _, err := Open(filepath.Join(dir, "state.json")); err == nil {
+		t.Fatal("каталог только для чтения принят: состояние не сохранится, а сервис продолжит писать в WB")
+	}
+}

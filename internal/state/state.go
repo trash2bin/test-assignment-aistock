@@ -107,21 +107,43 @@ func Open(path string) (*Store, error) {
 	s := &Store{path: path}
 	s.cur = State{Version: schemaVersion, Items: map[string]*Item{}}
 
+	// без права записи сервис менял бы остатки в WB, ничего не запоминая:
+	// после рестарта он повторит всё заново и потеряет подтверждение
+	if err := writable(path); err != nil {
+		return nil, fmt.Errorf("state directory is not writable: %w", err)
+	}
+
 	err := s.load(path)
 	if err == nil {
 		return s, nil
 	}
+	// файл мог пропасть на середине сохранения: сначала смотрим резервную копию,
+	// иначе подтверждение записи и каталог теряются молча.
 	if errors.Is(err, fs.ErrNotExist) {
-		s.warnings = append(s.warnings, fmt.Sprintf("состояние %s не найдено, начинаем с пустого", path))
-		return s, nil
+		s.warnings = append(s.warnings, fmt.Sprintf("состояние %s не найдено, пробуем резервную копию", path))
+	} else {
+		s.warnings = append(s.warnings, fmt.Sprintf("состояние %s не читается (%v), пробуем резервную копию", path, err))
 	}
-
-	s.warnings = append(s.warnings, fmt.Sprintf("состояние %s не читается (%v), пробуем резервную копию", path, err))
 	if berr := s.load(path + ".bak"); berr != nil {
 		s.warnings = append(s.warnings, fmt.Sprintf("резервная копия тоже недоступна (%v), начинаем с пустого", berr))
 		s.cur = State{Version: schemaVersion, Items: map[string]*Item{}}
 	}
 	return s, nil
+}
+
+// проверяет, что каталог состояния существует и доступен на запись.
+func writable(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	probe, err := os.CreateTemp(dir, ".state-probe-*")
+	if err != nil {
+		return err
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	return os.Remove(name)
 }
 
 func (s *Store) load(path string) error {
@@ -133,8 +155,16 @@ func (s *Store) load(path string) error {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return err
 	}
+	// json.Unmarshal принимает null за пустой объект: без этой проверки файл
+	// молча превращается в пустое состояние без единого предупреждения.
+	if st.Version == 0 && st.Items == nil && !st.Confirmed && st.UpdatedAt.IsZero() {
+		return errors.New("state file is empty or null")
+	}
 	if st.Items == nil {
 		st.Items = map[string]*Item{}
+	}
+	if st.UnreliableStreak < 0 {
+		st.UnreliableStreak = 0
 	}
 	if st.Version == 0 {
 		st.Version = schemaVersion

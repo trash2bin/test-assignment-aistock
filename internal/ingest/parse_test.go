@@ -1,11 +1,13 @@
 package ingest
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/transform"
@@ -151,7 +153,8 @@ func TestAmountNormalization(t *testing.T) {
 		{"+7", 7, false, false, true},
 		{" 42 ", 42, false, false, true},
 		{"1 000", 1000, false, false, true},
-		{"999999", 100000, false, true, true},
+		// выше границы — испорченная колонка, а не остаток: такую строку пропускаем
+		{"999999", 0, true, true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.raw, func(t *testing.T) {
@@ -330,6 +333,39 @@ func TestCROnlyFileIsParsed(t *testing.T) {
 	}
 	if snap.Empty {
 		t.Fatal("непустой файл не должен считаться пустой выгрузкой")
+	}
+}
+
+// в выгрузке смешаны CRLF и одиночный CR: строки не должны склеиваться,
+// иначе остаток одной позиции уезжает в баркод следующей.
+func TestMixedLineEndingsDoNotMergeRows(t *testing.T) {
+	path := writeTemp(t, "stocks.csv", "баркод;остаток\r\n2096645976150;5\r2000170291473;7\r\n2000170291474;9\r\n")
+	snap := mustParse(t, path, Options{})
+
+	got := amounts(snap)
+	if len(snap.Positions) != 3 {
+		t.Fatalf("позиций %d, ожидалось 3: %v", len(snap.Positions), got)
+	}
+	if got["2096645976150"] != 5 || got["2000170291473"] != 7 || got["2000170291474"] != 9 {
+		t.Fatalf("остатки разъехались: %v", got)
+	}
+}
+
+func TestUTF16ExportIsReadable(t *testing.T) {
+	text := "баркод;остаток\r\n2096645976150;5\r\n"
+	var buf bytes.Buffer
+	buf.Write([]byte{0xFF, 0xFE})
+	for _, unit := range utf16.Encode([]rune(text)) {
+		buf.Write([]byte{byte(unit), byte(unit >> 8)})
+	}
+	path := filepath.Join(t.TempDir(), "stocks.csv")
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	snap := mustParse(t, path, Options{})
+	if snap.Empty || len(snap.Positions) != 1 || amounts(snap)["2096645976150"] != 5 {
+		t.Fatalf("выгрузка в UTF-16 должна читаться: %+v", snap)
 	}
 }
 

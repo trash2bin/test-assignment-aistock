@@ -3,6 +3,7 @@ package logging
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -77,5 +78,19 @@ func TestNewWritesFile(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "проверка записи в файл") {
 		t.Errorf("в файле нет записи:\n%s", data)
+	}
+}
+
+// токен может прийти в тексте ошибки от WB: маскировать нужно любое поле, не только строку.
+func TestRedactsSecretInErrorAndAnyAttrs(t *testing.T) {
+	var buf bytes.Buffer
+	log := newWithWriter(&buf, Options{Level: "info", Secrets: []string{"s3cr3t-token"}})
+
+	log.Error("wb failed", "error", errors.New("401 unauthorized: s3cr3t-token"),
+		"body", map[string]string{"token": "s3cr3t-token"})
+
+	out := buf.String()
+	if strings.Contains(out, "s3cr3t-token") {
+		t.Fatalf("секрет попал в лог через поле не-строкового типа: %s", out)
 	}
 }

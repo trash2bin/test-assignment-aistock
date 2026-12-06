@@ -13,7 +13,9 @@ func loadDotEnv(path string) {
 	if err != nil {
 		return
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	// блокнот Windows пишет BOM: без него BOM прилипает к имени первого ключа
+	text := strings.TrimPrefix(string(data), "\ufeff")
+	for _, line := range strings.Split(text, "\n") {
 		key, value, ok := parseDotEnvLine(line)
 		if !ok {
 			continue
@@ -44,8 +46,16 @@ func parseDotEnvLine(line string) (string, string, bool) {
 	value = strings.TrimSpace(value)
 	if len(value) >= 2 {
 		if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
-			value = value[1 : len(value)-1]
+			return key, value[1 : len(value)-1], true
 		}
 	}
+	// в кавычках решётка остаётся частью значения, без кавычек — начало комментария
+	if cut := strings.Index(value, " #"); cut >= 0 {
+		value = value[:cut]
+	}
+	if cut := strings.Index(value, "\t#"); cut >= 0 {
+		value = value[:cut]
+	}
+	value = strings.TrimSpace(value)
 	return key, value, true
 }

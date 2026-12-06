@@ -155,6 +155,11 @@ func staleWarning(path string, after time.Duration) string {
 		return ""
 	}
 	age := time.Since(info.ModTime())
+	// отрицательный возраст значит, что часы сервера и файла разошлись:
+	// считать такую выгрузку свежей нельзя, иначе обнуление сработает раньше времени.
+	if age < 0 {
+		return fmt.Sprintf("время изменения выгрузки в будущем (%s): проверьте часы сервера", humanAge(-age))
+	}
 	if age <= after {
 		return ""
 	}

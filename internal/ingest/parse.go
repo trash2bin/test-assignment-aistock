@@ -314,8 +314,10 @@ func parseAmount(raw string, maxAmount int) amountResult {
 	if f < 0 {
 		return amountResult{value: 0, problem: fmt.Sprintf("отрицательный остаток %q", raw), bad: true, zeroed: true}
 	}
+	// остаток выше границы значит, что испорчена колонка: отправлять такую цифру
+	// на WB нельзя (перепроданность), строку считаем битой и пропускаем
 	if f > float64(maxAmount) {
-		return amountResult{value: maxAmount, problem: fmt.Sprintf("остаток %q обрезан до %d", raw, maxAmount)}
+		return amountResult{value: 0, problem: fmt.Sprintf("остаток %q больше допустимых %d", raw, maxAmount), bad: true, zeroed: true}
 	}
 
 	v := int(math.Trunc(f))
@@ -379,10 +381,16 @@ func (s *Snapshot) resolveDuplicates(a *accumulator, opts Options) {
 	}
 }
 
+// номера строк дубликата: список может быть каким угодно длинным, а отчёт читает человек.
 func lineList(lines []int) string {
-	parts := make([]string, len(lines))
+	const maxLines = 20
+	parts := make([]string, 0, min(len(lines), maxLines))
 	for i, l := range lines {
-		parts[i] = strconv.Itoa(l)
+		if i == maxLines {
+			parts = append(parts, fmt.Sprintf("и ещё %d", len(lines)-maxLines))
+			break
+		}
+		parts = append(parts, strconv.Itoa(l))
 	}
 	return strings.Join(parts, ", ")
 }
