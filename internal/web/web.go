@@ -39,6 +39,8 @@ type Server struct {
 // Deps — то, что нужно странице и кнопкам; nil-поля отключают действия.
 type Deps struct {
 	Actions *Actions
+	// Base отменяется при остановке сервиса: ручной проход не должен жить после SIGTERM.
+	Base context.Context
 }
 
 func NewServer(addr string, opts Options, store *state.Store, log *slog.Logger, deps Deps) (*Server, error) {
@@ -51,7 +53,11 @@ func NewServer(addr string, opts Options, store *state.Store, log *slog.Logger, 
 		return nil, err
 	}
 
-	server := &Server{opts: opts, store: store, log: log, pages: pages, ops: NewOps(log), actions: deps.Actions}
+	base := deps.Base
+	if base == nil {
+		base = context.Background()
+	}
+	server := &Server{opts: opts, store: store, log: log, pages: pages, ops: NewOps(base, log), actions: deps.Actions}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", server.handlePage)

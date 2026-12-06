@@ -9,6 +9,6 @@
     <div><dt>конфликтов</dt><dd data-field="catalog.conflicts" class="{{if .Catalog.Conflicts}}bad{{end}}">{{.Catalog.Conflicts}}</dd></div>
     <div><dt>обновлён</dt><dd data-field="catalog.fetchedAt">{{if .Catalog.FetchedAt}}{{.Catalog.FetchedAt}}{{else}}—{{end}}</dd></div>
   </dl>
-  {{if .Catalog.AgeMinutes}}<p class="hint">Кэшу {{.Catalog.AgeMinutes}} мин, обновляется по CATALOG_TTL.</p>{{end}}
+  {{if .Catalog.AgeMinutes}}<p class="hint">Кэшу {{.Catalog.AgeMinutes}} мин: каталог перечитывается сам, вручную — кнопкой «Обновить каталог».</p>{{end}}
 </article>
 {{end}}

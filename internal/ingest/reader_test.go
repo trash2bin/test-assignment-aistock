@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -54,5 +55,33 @@ func TestFileChangedSentinelSurvivesWrap(t *testing.T) {
 	}
 	if !errors.Is(err, ErrUnreadable) {
 		t.Error("ErrUnreadable потерялся при оборачивании")
+	}
+}
+
+func TestReadStableNoticesReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "stocks.csv")
+	other := filepath.Join(dir, "other.csv")
+	if err := os.WriteFile(path, []byte("баркод;остаток\n1;5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("баркод;остаток\n1;9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, path); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if os.SameFile(before, after) {
+		t.Fatal("подмена файла должна быть видна по inode")
 	}
 }

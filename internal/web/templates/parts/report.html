@@ -1,0 +1,33 @@
+{{define "report"}}
+{{with .LastPass}}
+{{if or .Problems .UnmappedBarcodes}}
+<section class="card">
+  <h2>Отчёт по выгрузке</h2>
+
+  {{if .Problems}}
+  <p class="muted">Строки, которые разбор не принял{{if .ProblemsOmitted}}: показаны первые {{len .Problems}} из {{.BadRows}}, ещё {{.ProblemsOmitted}} не поместились{{end}}.</p>
+  <table class="problems">
+    <thead>
+      <tr><th>строка</th><th>что не так</th><th>как в файле</th></tr>
+    </thead>
+    <tbody>
+      {{range .Problems}}
+      <tr>
+        <td class="mono">{{.Line}}</td>
+        <td class="{{if eq .Level "error"}}bad{{end}}">{{.Reason}}</td>
+        <td class="mono muted">{{.Raw}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{end}}
+
+  {{if .UnmappedBarcodes}}
+  <p class="muted">Баркодов нет в каталоге WB: {{.Unmapped}}. По ним нечего отправить, пока товар не появится в каталоге.</p>
+  <p class="codes mono">{{range .UnmappedBarcodes}}<span class="code">{{.}}</span>{{end}}</p>
+  <p class="hint">Если товар только что завели в WB, нажмите «Обновить каталог».</p>
+  {{end}}
+</section>
+{{end}}
+{{end}}
+{{end}}

@@ -134,9 +134,10 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 		Store:       st,
 		Refresher:   refresher,
 		WarehouseID: cfg.WarehouseID,
+		Locked:      cfg.DryRun,
 		Log:         log,
 	}
-	webServer, err := web.NewServer(cfg.WebAddr, webOptions(ctx, cfg, log, st, runner, client, dryRun), st, log, web.Deps{Actions: actions})
+	webServer, err := web.NewServer(cfg.WebAddr, webOptions(ctx, cfg, log, st, runner, client, dryRun), st, log, web.Deps{Actions: actions, Base: ctx})
 	if err != nil {
 		log.Error("web ui is not available", "error", err)
 	} else {
@@ -241,6 +242,7 @@ func webOptions(ctx context.Context, cfg *config.Config, log *slog.Logger, st *s
 		StocksPath:    cfg.StocksPath,
 		Interval:      cfg.Interval.D(),
 		StuckAfter:    stuckAfter(cfg, st),
+		Locked:        cfg.DryRun,
 		Runtime: web.Runtime{
 			QueueDepth:  func() int { return runner.Stats().QueueDepth },
 			AuthFailed:  func() bool { return runner.Stats().AuthFailed },

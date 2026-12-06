@@ -5,17 +5,17 @@
   <p class="muted"><span data-field="lastPass.startedAt">{{.StartedAt}}</span>
     <span class="dot">·</span> <span data-field="lastPass.duration">{{.Duration}}</span>
     <span class="dot">·</span> <span data-field="lastPass.reasonText">{{.ReasonText}}</span>
-    {{if .DryRun}}<span class="badge badge-info">dry-run</span>{{end}}
+    {{if .DryRun}}<span class="badge badge-info" title="остатки в WB не менялись, это только расчёт">без записи</span>{{end}}
   </p>
   <dl class="numbers">
     <div><dt>изменено</dt><dd data-field="lastPass.changed">{{.Changed}}</dd></div>
     <div><dt>отправлено</dt><dd data-field="lastPass.sent">{{.Sent}}</dd></div>
-    <div><dt>подтверждено чтением</dt><dd data-field="lastPass.verified">{{.Verified}}</dd></div>
+    <div><dt title="сервис перечитал остатки из WB и сверил с отправленным">подтверждено чтением</dt><dd data-field="lastPass.verified">{{.Verified}}</dd></div>
     <div><dt>ошибок</dt><dd data-field="lastPass.failed" class="{{if .Failed}}bad{{end}}">{{.Failed}}</dd></div>
-    <div><dt>обнулено</dt><dd data-field="lastPass.zeroed" class="{{if .Zeroed}}bad{{end}}">{{.Zeroed}}</dd></div>
-    <div><dt>запросов</dt><dd data-field="lastPass.requests">{{.Requests}}</dd></div>
-    <div><dt>вне WB</dt><dd data-field="lastPass.unmapped">{{.Unmapped}}</dd></div>
-    <div><dt>битых строк</dt><dd data-field="lastPass.badRows" class="{{if .BadRows}}bad{{end}}">{{.BadRows}}</dd></div>
+    <div><dt title="отправлен остаток 0, чтобы товар не продавался">обнулено</dt><dd data-field="lastPass.zeroed" class="{{if .Zeroed}}bad{{end}}">{{.Zeroed}}</dd></div>
+    <div><dt title="сколько запросов сервис сделал в Wildberries за проход">запросов</dt><dd data-field="lastPass.requests">{{.Requests}}</dd></div>
+    <div><dt title="баркод есть в выгрузке, но такого товара нет в карточках WB">вне каталога WB</dt><dd data-field="lastPass.unmapped">{{.Unmapped}}</dd></div>
+    <div><dt title="строки выгрузки, которые не удалось разобрать: они пропущены или посчитаны как 0">битых строк</dt><dd data-field="lastPass.badRows" class="{{if .BadRows}}bad{{end}}">{{.BadRows}}</dd></div>
   </dl>
   {{with $.NextPassMSK}}<p class="hint">Следующий проход не позже <span data-field="nextPassMsk">{{.}}</span>.</p>{{end}}
   {{else}}

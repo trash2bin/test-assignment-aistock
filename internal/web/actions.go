@@ -40,7 +40,9 @@ type Actions struct {
 	Store       *state.Store
 	Refresher   *mapping.Refresher
 	WarehouseID int64
-	Log         *slog.Logger
+	// Locked — запись запрещена настройкой DRY_RUN=true: кнопка не имеет права её перебивать
+	Locked bool
+	Log    *slog.Logger
 }
 
 // название действия нужно и тогда, когда сами действия отключены.
@@ -96,6 +98,10 @@ func (a *Actions) pass(ctx context.Context) (string, []OpDetail, error) {
 }
 
 func (a *Actions) confirm() (string, []OpDetail, error) {
+	if a.Locked {
+		return "запись выключена настройкой DRY_RUN=true: уберите её и перезапустите сервис",
+			nil, errors.New("writing is locked by DRY_RUN")
+	}
 	if err := a.Store.Confirm(); err != nil {
 		return "подтверждение не сохранено", nil, fmt.Errorf("confirm not saved: %w", err)
 	}

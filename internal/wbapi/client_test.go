@@ -303,3 +303,14 @@ func TestLimiterCountsFromResponseEnd(t *testing.T) {
 		t.Fatalf("second slot came after %s, want a full interval after the response", elapsed)
 	}
 }
+
+func TestRetryAfterAcceptsHTTPDate(t *testing.T) {
+	at := time.Now().Add(30 * time.Second).UTC().Format(http.TimeFormat)
+	header := http.Header{}
+	header.Set("Retry-After", at)
+
+	got := retryAfter(header)
+	if got <= 0 || got > time.Minute {
+		t.Fatalf("дата в Retry-After должна давать паузу, получено %v", got)
+	}
+}

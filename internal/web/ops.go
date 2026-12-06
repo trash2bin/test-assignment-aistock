@@ -45,6 +45,7 @@ type Work func(ctx context.Context) (message string, details []OpDetail, err err
 // одновременно выполняется только одна операция: проход и подтверждение
 // не должны спорить за очередь и состояние.
 type Ops struct {
+	base    context.Context
 	log     *slog.Logger
 	mu      sync.Mutex
 	items   []*Op
@@ -52,11 +53,14 @@ type Ops struct {
 	running atomic.Bool
 }
 
-func NewOps(log *slog.Logger) *Ops {
+func NewOps(base context.Context, log *slog.Logger) *Ops {
+	if base == nil {
+		base = context.Background()
+	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Ops{log: log}
+	return &Ops{base: base, log: log}
 }
 
 func (o *Ops) Start(kind, title string, work Work) (Op, error) {
@@ -98,7 +102,7 @@ func (o *Ops) run(op *Op, started time.Time, work Work) {
 		}
 	}()
 
-	message, details, err := work(context.Background())
+	message, details, err := work(o.base)
 	finished := time.Now()
 
 	o.mu.Lock()

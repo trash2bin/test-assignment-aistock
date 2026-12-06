@@ -2,15 +2,36 @@
 {{if .CanAct}}
 <section class="actions">
   <div class="actions-buttons">
-    <button type="button" class="button" data-action="check">Проверка</button>
-    <button type="button" class="button" data-action="pass">Прогнать сейчас</button>
-    <button type="button" class="button button-primary" data-action="confirm">Подтвердить запись</button>
-    <button type="button" class="button" data-action="retry">Повторить неуспешные</button>
-    <button type="button" class="button" data-action="catalog">Обновить каталог</button>
+    <button type="button" class="button" data-action="check"
+            title="Проверить связь с Wildberries: токен и срок его действия, продавец, склады, чтение остатков. Ничего не записывает.">
+      Проверка
+    </button>
+    <button type="button" class="button" data-action="pass"
+            title="Прочитать выгрузку и отправить остатки прямо сейчас, не дожидаясь таймера. Подчиняется тем же правилам, что и обычный проход.">
+      Прогнать сейчас
+    </button>
+    {{if .Mode.DryRun}}
+    <button type="button" class="button button-primary" data-action="confirm"
+            {{if .Mode.Locked}}disabled data-locked="1"
+            title="Запись запрещена настройкой DRY_RUN=true. Уберите её из .env и перезапустите сервис."
+            {{else}}
+            title="Разрешить сервису менять остатки в Wildberries. До подтверждения он только показывает, что отправил бы. Решение сохраняется и переживает перезапуск."
+            {{end}}>
+      Подтвердить запись
+    </button>
+    {{end}}
+    <button type="button" class="button" data-action="retry"
+            title="Вернуть в очередь позиции, которые Wildberries отклонил, и попробовать отправить их ещё раз.">
+      Повторить неуспешные
+    </button>
+    <button type="button" class="button" data-action="catalog"
+            title="Перечитать карточки и размеры из Wildberries. Нужно, если товар завели недавно и сервис его ещё не знает.">
+      Обновить каталог
+    </button>
   </div>
   <p class="hint">
-    Одновременно выполняется одно действие. «Подтвердить запись» включает отправку в WB до перезапуска
-    и сохраняется в состоянии.
+    Одновременно выполняется одно действие.{{if .Mode.DryRun}} «Подтвердить запись» включает отправку
+    в WB без перезапуска, решение сохраняется в состоянии.{{end}}
   </p>
 </section>
 {{end}}

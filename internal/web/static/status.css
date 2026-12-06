@@ -176,3 +176,45 @@ h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
 .toast-error { border-left-color: var(--bad); }
 
 body.busy .button { opacity: 0.5; cursor: progress; }
+
+.codes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+}
+
+.code {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--chip, rgba(127, 127, 127, 0.12));
+  font-size: 0.85rem;
+}
+
+.glossary summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--link, #2563eb);
+}
+
+.glossary dl {
+  margin: 12px 0 0;
+}
+
+.glossary dt {
+  margin-top: 10px;
+  font-weight: 600;
+}
+
+.glossary dd {
+  margin: 2px 0 0;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.glossary code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--chip, rgba(127, 127, 127, 0.12));
+  font-size: 0.9em;
+}

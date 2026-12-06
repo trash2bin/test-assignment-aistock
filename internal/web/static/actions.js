@@ -23,7 +23,11 @@ const confirmQuestion = {
 };
 
 function setBusy(busy) {
-  for (const button of buttons) button.disabled = busy;
+  for (const button of buttons) {
+    // кнопка, запрещённая настройкой, остаётся выключенной и после операции
+    if (button.dataset.locked) continue;
+    button.disabled = busy;
+  }
   document.body.classList.toggle('busy', busy);
 }
 

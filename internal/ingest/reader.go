@@ -48,7 +48,8 @@ func readStable(path string, attempts int) (*rawFile, error) {
 		if err != nil {
 			return nil, err
 		}
-		if stableRead(before, after, len(data)) {
+		// os.SameFile ловит подмену файла тем же размером в ту же секунду
+		if stableRead(before, after, len(data)) && os.SameFile(before, after) {
 			sum := sha256.Sum256(data)
 			return &rawFile{
 				data:    data,

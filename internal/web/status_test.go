@@ -280,6 +280,24 @@ func testServer(t *testing.T, opts Options, snap state.State) http.Handler {
 	return server.Handler()
 }
 
+// сервер с подключёнными действиями: без них панель кнопок не рендерится.
+func testServerWithActions(t *testing.T, opts Options, snap state.State) http.Handler {
+	t.Helper()
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	if err := store.Update(func(st *state.State) { *st = snap }); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	server, err := NewServer("127.0.0.1:0", opts, store, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Deps{Actions: &Actions{Store: store, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	return server.Handler()
+}
+
 func get(t *testing.T, handler http.Handler, path string) *http.Response {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -313,4 +331,111 @@ func textOf(status Status, title string) string {
 		}
 	}
 	return ""
+}
+
+func TestStatusCarriesExportReport(t *testing.T) {
+	opts := testOptions(t)
+	snap := state.State{LastPass: &state.Pass{
+		Reason:           "start",
+		BadRows:          2,
+		Unmapped:         1,
+		ProblemsOmitted:  3,
+		Problems:         []state.PassProblem{{Line: 4, Level: "warn", Reason: "некорректный баркод", Raw: "ABC;1"}},
+		UnmappedBarcodes: []string{"2099999999999"},
+	}}
+
+	status := Build(time.Now(), opts, snap)
+	if status.LastPass == nil || len(status.LastPass.Problems) != 1 {
+		t.Fatalf("отчёт по строкам должен попадать в статус: %+v", status.LastPass)
+	}
+	if status.LastPass.Problems[0].Line != 4 || status.LastPass.ProblemsOmitted != 3 {
+		t.Fatalf("строка отчёта потерялась: %+v", status.LastPass.Problems[0])
+	}
+	if len(status.LastPass.UnmappedBarcodes) != 1 {
+		t.Fatalf("список несопоставленных баркодов должен попадать в статус: %+v", status.LastPass)
+	}
+}
+
+func TestPageRendersExportReport(t *testing.T) {
+	handler := testServer(t, testOptions(t), state.State{LastPass: &state.Pass{
+		Reason:           "start",
+		BadRows:          1,
+		Unmapped:         1,
+		Problems:         []state.PassProblem{{Line: 7, Level: "warn", Reason: "некорректный баркод", Raw: "ABC;1"}},
+		UnmappedBarcodes: []string{"2099999999999"},
+	}})
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := recorder.Body.String()
+
+	for _, want := range []string{"Отчёт по выгрузке", "некорректный баркод", "2099999999999", "Обновить каталог"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("на странице нет %q", want)
+		}
+	}
+}
+
+func TestPageExplainsJargon(t *testing.T) {
+	handler := testServer(t, testOptions(t), state.State{})
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := recorder.Body.String()
+
+	for _, want := range []string{
+		"Что значат слова на этой странице",
+		"Пробный режим",
+		"chrtId",
+		"Вне каталога WB",
+		"Подтверждено чтением",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("на странице нет пояснения %q", want)
+		}
+	}
+	if strings.Contains(body, ">dry-run<") {
+		t.Error("слово dry-run не должно оставаться без пояснения")
+	}
+}
+
+func TestBannerExplainsLockedWriting(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	opts.Locked = true
+
+	banners := Build(time.Now(), opts, state.State{}).Banners
+	found := false
+	for _, banner := range banners {
+		if strings.Contains(banner.Text, "DRY_RUN=true") {
+			found = true
+		}
+		if strings.Contains(banner.Text, "нажмите «Подтвердить запись»") {
+			t.Fatalf("нельзя звать нажимать выключенную кнопку: %q", banner.Text)
+		}
+	}
+	if !found {
+		t.Fatalf("баннер должен объяснять, что запись запрещена настройкой: %+v", banners)
+	}
+}
+
+func TestConfirmButtonHiddenWhenWritingIsOn(t *testing.T) {
+	handler := testServer(t, testOptions(t), state.State{})
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if strings.Contains(recorder.Body.String(), `data-action="confirm"`) {
+		t.Error("когда запись уже включена, кнопка подтверждения не нужна")
+	}
+}
+
+func TestConfirmButtonShownWhenPaused(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	handler := testServerWithActions(t, opts, state.State{})
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if !strings.Contains(recorder.Body.String(), `data-action="confirm"`) {
+		t.Error("при включённой паузе кнопка подтверждения обязана быть")
+	}
 }

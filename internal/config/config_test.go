@@ -167,8 +167,8 @@ func TestEffectiveDryRun(t *testing.T) {
 		{"по умолчанию ждём подтверждения", func(c *Config) {}, false, true},
 		{"подтверждено в состоянии", func(c *Config) {}, true, false},
 		{"подтверждено в конфиге", func(c *Config) { c.Confirmed = true }, false, false},
+		{"пауза отключена настройкой", func(c *Config) { c.FirstRunConfirm = false }, false, false},
 		{"явный dry-run сильнее подтверждения", func(c *Config) { c.DryRun = true }, true, true},
-		{"проверка первого запуска отключена", func(c *Config) { c.FirstRunConfirm = false }, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,5 +196,41 @@ func TestZeroConfirmationsValidation(t *testing.T) {
 		if !ok && err == nil {
 			t.Fatalf("ZERO_CONFIRMATIONS=%d должен быть отвергнут", value)
 		}
+	}
+}
+
+func TestLoadReadsDotEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile(".env", []byte(
+		"# комментарий\nWB_TOKEN=from-dotenv\nWB_WAREHOUSE_ID=918681\nSTOCKS_PATH=\"/tmp/s.csv\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WB_TOKEN", "")
+	t.Setenv("WB_WAREHOUSE_ID", "")
+	t.Setenv("STOCKS_PATH", "")
+	t.Setenv("STATE_PATH", filepath.Join(dir, "state.json"))
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Token != "from-dotenv" || cfg.WarehouseID != 918681 || cfg.StocksPath != "/tmp/s.csv" {
+		t.Fatalf("значения из .env не применились: token=%q склад=%d файл=%q",
+			cfg.Token, cfg.WarehouseID, cfg.StocksPath)
+	}
+}
+
+func TestDotEnvDoesNotOverrideEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile(".env", []byte("WB_TOKEN=from-dotenv\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WB_TOKEN", "from-shell")
+
+	loadDotEnv(".env")
+	if got := os.Getenv("WB_TOKEN"); got != "from-shell" {
+		t.Fatalf("настоящее окружение главнее .env: %q", got)
 	}
 }

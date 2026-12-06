@@ -44,7 +44,9 @@ type Options struct {
 	StocksPath    string
 	Interval      time.Duration
 	StuckAfter    time.Duration
-	Runtime       Runtime
+	// запись запрещена настройкой DRY_RUN=true: кнопка подтверждения не сработает
+	Locked  bool
+	Runtime Runtime
 }
 
 type Status struct {
@@ -78,6 +80,7 @@ type Warehouse struct {
 type Mode struct {
 	DryRun    bool   `json:"dryRun"`
 	Confirmed bool   `json:"confirmed"`
+	Locked    bool   `json:"locked"`
 	Title     string `json:"title"`
 }
 
@@ -111,6 +114,18 @@ type Pass struct {
 	Retries    int      `json:"retries"`
 	DryRun     bool     `json:"dryRun"`
 	Warnings   []string `json:"warnings,omitempty"`
+
+	Problems         []RowProblem `json:"problems,omitempty"`
+	ProblemsOmitted  int          `json:"problemsOmitted,omitempty"`
+	UnmappedBarcodes []string     `json:"unmappedBarcodes,omitempty"`
+}
+
+// RowProblem — проблемная строка выгрузки в том виде, в каком её показывает страница.
+type RowProblem struct {
+	Line   int    `json:"line"`
+	Level  string `json:"level"`
+	Reason string `json:"reason"`
+	Raw    string `json:"raw,omitempty"`
 }
 
 type Catalog struct {
@@ -234,10 +249,10 @@ func reloadKey(status Status) string {
 }
 
 func buildMode(opts Options) Mode {
-	mode := Mode{DryRun: opts.DryRun, Confirmed: opts.Confirmed, Title: "запись в WB включена"}
+	mode := Mode{DryRun: opts.DryRun, Confirmed: opts.Confirmed, Locked: opts.Locked, Title: "запись в WB включена"}
 	switch {
 	case opts.DryRun:
-		mode.Title = "dry-run: остатки только считаются"
+		mode.Title = "пробный режим: в WB ничего не записывается"
 	case !opts.Confirmed:
 		mode.Title = "первый запуск не подтверждён"
 	}
@@ -265,25 +280,44 @@ func buildPass(pass *state.Pass) *Pass {
 		return nil
 	}
 	return &Pass{
-		Reason:     pass.Reason,
-		ReasonText: reasonText(pass.Reason),
-		StartedAt:  formatMSK(pass.StartedAt),
-		FinishedAt: formatMSK(pass.FinishedAt),
-		DurationMS: pass.DurationMS,
-		Duration:   durationText(pass.DurationMS),
-		Changed:    pass.Changed,
-		Sent:       pass.Sent,
-		Failed:     pass.Failed,
-		Verified:   pass.Verified,
-		Zeroed:     pass.Zeroed,
-		Unmapped:   pass.Unmapped,
-		Conflicts:  pass.Conflicts,
-		BadRows:    pass.BadRows,
-		Requests:   pass.Requests,
-		Retries:    pass.Retries,
-		DryRun:     pass.DryRun,
-		Warnings:   pass.Warnings,
+		Reason:           pass.Reason,
+		ReasonText:       reasonText(pass.Reason),
+		StartedAt:        formatMSK(pass.StartedAt),
+		FinishedAt:       formatMSK(pass.FinishedAt),
+		DurationMS:       pass.DurationMS,
+		Duration:         durationText(pass.DurationMS),
+		Changed:          pass.Changed,
+		Sent:             pass.Sent,
+		Failed:           pass.Failed,
+		Verified:         pass.Verified,
+		Zeroed:           pass.Zeroed,
+		Unmapped:         pass.Unmapped,
+		Conflicts:        pass.Conflicts,
+		BadRows:          pass.BadRows,
+		Requests:         pass.Requests,
+		Retries:          pass.Retries,
+		DryRun:           pass.DryRun,
+		Warnings:         pass.Warnings,
+		Problems:         problems(pass.Problems),
+		ProblemsOmitted:  pass.ProblemsOmitted,
+		UnmappedBarcodes: pass.UnmappedBarcodes,
 	}
+}
+
+func problems(stored []state.PassProblem) []RowProblem {
+	if len(stored) == 0 {
+		return nil
+	}
+	out := make([]RowProblem, 0, len(stored))
+	for _, problem := range stored {
+		out = append(out, RowProblem{
+			Line:   problem.Line,
+			Level:  problem.Level,
+			Reason: problem.Reason,
+			Raw:    problem.Raw,
+		})
+	}
+	return out
 }
 
 func buildCatalog(snap state.State, now time.Time) Catalog {
@@ -436,11 +470,18 @@ func buildBanners(opts Options, snap state.State, status Status) []Banner {
 			Title: "Файла выгрузки нет",
 			Text:  "Сервис не может прочитать " + opts.StocksPath + ": " + status.File.Error})
 	}
-	if status.Mode.DryRun {
+	switch {
+	case status.Mode.DryRun && status.Mode.Locked:
 		banners = append(banners, Banner{Level: levelInfo,
-			Title: "Dry-run",
-			Text:  "Остатки в WB не изменяются: сервис считает и показывает, что отправил бы."})
-	} else if !status.Mode.Confirmed {
+			Title: "Пробный режим включён настройкой",
+			Text: "Запись в Wildberries выключена настройкой DRY_RUN=true. Кнопка «Подтвердить запись» " +
+				"не сработает: уберите настройку из .env и перезапустите сервис."})
+	case status.Mode.DryRun:
+		banners = append(banners, Banner{Level: levelInfo,
+			Title: "Пробный режим (dry-run)",
+			Text: "Остатки в Wildberries не меняются: сервис только показывает, что отправил бы. " +
+				"Чтобы начать писать по-настоящему, нажмите «Подтвердить запись»."})
+	case !status.Mode.Confirmed:
 		banners = append(banners, Banner{Level: levelWarn,
 			Title: "Первый запуск не подтверждён",
 			Text:  "Отправка заблокирована до подтверждения (FIRST_RUN_CONFIRM)."})
@@ -524,7 +565,7 @@ func describeStreak(streak, wait int) string {
 func describeZeroed(count int, scope string, dryRun bool) string {
 	text := "Обнулено позиций: " + strconv.Itoa(count) + " (режим " + scope + ")."
 	if dryRun {
-		return text + " Это был dry-run: в WB ничего не ушло."
+		return text + " Это был пробный режим: в Wildberries ничего не ушло."
 	}
 	return text + " Проверьте выгрузку складской программы."
 }

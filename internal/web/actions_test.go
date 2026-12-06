@@ -21,7 +21,7 @@ import (
 )
 
 func TestOpReturnsIDBeforeWorkFinishes(t *testing.T) {
-	ops := NewOps(nil)
+	ops := NewOps(context.Background(), nil)
 	release := make(chan struct{})
 
 	op, err := ops.Start(ActionPass, "проход", func(ctx context.Context) (string, []OpDetail, error) {
@@ -45,7 +45,7 @@ func TestOpReturnsIDBeforeWorkFinishes(t *testing.T) {
 }
 
 func TestOpsRejectSecondOperation(t *testing.T) {
-	ops := NewOps(nil)
+	ops := NewOps(context.Background(), nil)
 	release := make(chan struct{})
 	defer close(release)
 
@@ -64,7 +64,7 @@ func TestOpsRejectSecondOperation(t *testing.T) {
 }
 
 func TestOpsJournalKeepsLastFifty(t *testing.T) {
-	ops := NewOps(nil)
+	ops := NewOps(context.Background(), nil)
 	for i := 0; i < 60; i++ {
 		if _, err := ops.Start(ActionCheck, "проверка", func(ctx context.Context) (string, []OpDetail, error) {
 			return "ок", nil, nil
@@ -86,7 +86,7 @@ func TestOpsJournalKeepsLastFifty(t *testing.T) {
 }
 
 func TestOpsErrorTextStaysRussianForUI(t *testing.T) {
-	ops := NewOps(nil)
+	ops := NewOps(context.Background(), nil)
 
 	op, err := ops.Start(ActionCatalog, "обновление каталога", func(ctx context.Context) (string, []OpDetail, error) {
 		return "каталог не обновлён", nil, errors.New("catalog refresh failed")
@@ -102,7 +102,7 @@ func TestOpsErrorTextStaysRussianForUI(t *testing.T) {
 }
 
 func TestOpsReportFailure(t *testing.T) {
-	ops := NewOps(nil)
+	ops := NewOps(context.Background(), nil)
 
 	op, err := ops.Start(ActionCheck, "проверка", func(ctx context.Context) (string, []OpDetail, error) {
 		return "проверка не пройдена: ping", []OpDetail{{Title: "ping", OK: false, Text: "401"}}, context.DeadlineExceeded
@@ -363,7 +363,7 @@ func post(t *testing.T, handler http.Handler, path string) *http.Response {
 }
 
 func TestOpsSurvivePanic(t *testing.T) {
-	ops := NewOps(nil)
+	ops := NewOps(context.Background(), nil)
 
 	op, err := ops.Start(ActionPass, "проход", func(ctx context.Context) (string, []OpDetail, error) {
 		panic("boom")
@@ -389,5 +389,57 @@ func TestLongPassIsNotStuck(t *testing.T) {
 	status := Build(time.Now(), opts, state.State{})
 	if status.Pass.Stuck {
 		t.Fatalf("проход на 3000 позиций идёт десятки минут — это не зависание: %+v", status.Pass)
+	}
+}
+
+func TestOperationStopsWithServer(t *testing.T) {
+	base, cancel := context.WithCancel(context.Background())
+	ops := NewOps(base, nil)
+	stopped := make(chan struct{})
+
+	op, err := ops.Start(ActionPass, "проход", func(ctx context.Context) (string, []OpDetail, error) {
+		<-ctx.Done()
+		close(stopped)
+		return "остановлено", nil, nil
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("остановка сервиса должна отменять ручную операцию")
+	}
+	waitForOp(t, ops, op.ID, OpOK)
+}
+
+func TestConfirmRefusedWhenWritingLocked(t *testing.T) {
+	actions := testActions(t)
+	actions.Locked = true
+	actions.Runner.SetDryRun(true)
+
+	message, _, err := actions.Run(context.Background(), ActionConfirm)
+	if err == nil {
+		t.Fatal("DRY_RUN=true должен запрещать включение записи из интерфейса")
+	}
+	if !strings.Contains(message, "DRY_RUN") {
+		t.Fatalf("человек должен понять причину: %q", message)
+	}
+	if !actions.Runner.DryRun() {
+		t.Fatal("запись не должна включиться в обход настройки")
+	}
+}
+
+func TestConfirmWorksWithoutLock(t *testing.T) {
+	actions := testActions(t)
+	actions.Runner.SetDryRun(true)
+
+	if _, _, err := actions.Run(context.Background(), ActionConfirm); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if actions.Runner.DryRun() {
+		t.Fatal("подтверждение должно включать запись")
 	}
 }

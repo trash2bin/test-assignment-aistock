@@ -3,9 +3,14 @@ package delivery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +22,10 @@ import (
 )
 
 const (
+	maxStoredProblems         = 50
+	maxShownBarcodes          = 5
+	minMissingForDoubt        = 20
+	maxStoredUnmapped         = 200
 	maxAttemptsBeforeDemotion = 5
 	verifyAttempts            = 3
 	defaultAuthRetry          = 5 * time.Minute
@@ -153,6 +162,30 @@ func (r *Runner) terminalIDs() map[int64]struct{} {
 	return terminal
 }
 
+// в состоянии держим только первые строки отчёта: полный список живёт в логе.
+func storedProblems(snapshot *ingest.Snapshot) ([]state.PassProblem, int) {
+	problems := make([]state.PassProblem, 0, min(len(snapshot.Problems), maxStoredProblems))
+	for _, problem := range snapshot.Problems {
+		if len(problems) == maxStoredProblems {
+			break
+		}
+		problems = append(problems, state.PassProblem{
+			Line:   problem.Line,
+			Level:  problem.Level,
+			Reason: problem.Reason,
+			Raw:    problem.Raw,
+		})
+	}
+	return problems, snapshot.Omitted + len(snapshot.Problems) - len(problems)
+}
+
+func capped(items []string, limit int) []string {
+	if len(items) <= limit {
+		return items
+	}
+	return items[:limit]
+}
+
 func withoutTerminal(changes []Change, terminal map[int64]struct{}) []Change {
 	if len(terminal) == 0 {
 		return changes
@@ -178,6 +211,96 @@ func (r *Runner) waitAuth(ctx context.Context) bool {
 	case <-time.After(delay):
 		return true
 	}
+}
+
+// товар исчез из выгрузки: складская программа так показывает снятие с продажи,
+// поэтому позиция уходит в 0 — по той же логике, что и пустой файл. Трогаем только то,
+// что отправляли сами: чужие остатки на складе не наше дело.
+func (r *Runner) zeroMissing(snapshot *ingest.Snapshot, desired map[int64]int, pass *state.Pass) {
+	if staleWarning(r.opts.StocksPath, r.opts.StaleAfter) != "" {
+		return
+	}
+
+	present := make(map[string]struct{}, len(snapshot.Positions))
+	for _, position := range snapshot.Positions {
+		present[position.Barcode] = struct{}{}
+	}
+
+	stored := r.store.Snapshot()
+	sentCount := 0
+	missing := make([]int64, 0)
+	for _, item := range stored.Items {
+		if item == nil || (item.SentAt.IsZero() && item.Sent == 0) {
+			continue
+		}
+		sentCount++
+		if _, ok := present[item.Barcode]; !ok {
+			missing = append(missing, item.ChrtID)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	sort.Slice(missing, func(i, j int) bool { return missing[i] < missing[j] })
+
+	hash := missingHash(missing)
+	// массовая пропажа чаще означает обрезанную выгрузку, чем снятие с продажи:
+	// такую ждём дважды в одном составе, мелкую обнуляем сразу.
+	suspicious := len(missing) > minMissingForDoubt && len(missing)*2 > sentCount
+	confirmed := stored.MissingHash == hash && stored.MissingCount == len(missing)
+
+	switch {
+	case r.opts.ZeroConfirmations < 0:
+		pass.Warnings = append(pass.Warnings, fmt.Sprintf(
+			"товаров нет в выгрузке: %d, обнуление отключено (ZERO_CONFIRMATIONS=-1)", len(missing)))
+		return
+	case suspicious && !confirmed:
+		if err := r.store.SetMissing(hash, len(missing)); err != nil {
+			r.log.Error("missing positions not saved", "error", err)
+		}
+		pass.Warnings = append(pass.Warnings, fmt.Sprintf(
+			"похоже на обрезанную выгрузку: пропало %d из %d позиций, обнуление ждёт подтверждения",
+			len(missing), sentCount))
+		r.log.Warn("too many positions disappeared at once, zeroing deferred",
+			"missing", len(missing), "sent", sentCount)
+		return
+	}
+
+	if err := r.store.SetMissing("", 0); err != nil {
+		r.log.Error("missing positions not saved", "error", err)
+	}
+	for _, chrtID := range missing {
+		desired[chrtID] = 0
+	}
+	pass.Zeroed += len(missing)
+	pass.Warnings = append(pass.Warnings, fmt.Sprintf(
+		"товаров нет в выгрузке: %d, остаток обнулён (%s)", len(missing), barcodeList(stored.Items, missing)))
+	r.log.Warn("positions disappeared from export, zeroed", "missing", len(missing))
+}
+
+func missingHash(chrtIDs []int64) string {
+	digest := sha256.New()
+	for _, chrtID := range chrtIDs {
+		fmt.Fprintf(digest, "%d;", chrtID)
+	}
+	return hex.EncodeToString(digest.Sum(nil))[:16]
+}
+
+func barcodeList(items map[string]*state.Item, chrtIDs []int64) string {
+	byChrt := make(map[int64]string, len(items))
+	for _, item := range items {
+		if item != nil {
+			byChrt[item.ChrtID] = item.Barcode
+		}
+	}
+	shown := make([]string, 0, min(len(chrtIDs), maxShownBarcodes))
+	for _, chrtID := range chrtIDs {
+		if len(shown) == maxShownBarcodes {
+			return strings.Join(shown, ", ") + " и ещё " + strconv.Itoa(len(chrtIDs)-maxShownBarcodes)
+		}
+		shown = append(shown, byChrt[chrtID])
+	}
+	return strings.Join(shown, ", ")
 }
 
 func (r *Runner) fullResyncDue() bool {
@@ -298,6 +421,7 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 		r.log.Error("unreliable streak not saved", "error", err)
 	}
 	pass.BadRows = snapshot.BadRows
+	pass.Problems, pass.ProblemsOmitted = storedProblems(snapshot)
 	if warn := staleWarning(r.opts.StocksPath, r.opts.StaleAfter); warn != "" {
 		pass.Warnings = append(pass.Warnings, warn)
 		r.log.Warn("export file is stale", "path", r.opts.StocksPath, "stale_after", humanAge(r.opts.StaleAfter))
@@ -316,8 +440,11 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 			result = mapping.Map(snapshot.Positions, catalog, r.opts.DuplicatePolicy)
 		}
 	}
+	r.zeroMissing(snapshot, result.Desired, &pass)
+
 	r.rememberUnmapped(result.Unmapped)
 	pass.Unmapped = len(result.Unmapped)
+	pass.UnmappedBarcodes = capped(result.Unmapped, maxStoredUnmapped)
 	pass.Conflicts = len(result.Conflicts)
 	if len(result.Conflicts) > 0 {
 		r.log.Warn("barcodes of one size disagree", "conflicts", len(result.Conflicts), "policy", r.opts.DuplicatePolicy)

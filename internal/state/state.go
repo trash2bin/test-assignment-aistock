@@ -59,6 +59,19 @@ type Pass struct {
 	DryRun     bool      `json:"dryRun"`
 	DurationMS int64     `json:"durationMs"`
 	Warnings   []string  `json:"warnings,omitempty"`
+
+	// отчёт по выгрузке: строки с ошибками и баркоды, которых нет в каталоге WB
+	Problems         []PassProblem `json:"problems,omitempty"`
+	ProblemsOmitted  int           `json:"problemsOmitted,omitempty"`
+	UnmappedBarcodes []string      `json:"unmappedBarcodes,omitempty"`
+}
+
+// PassProblem — одна проблемная строка выгрузки, как её увидел разбор.
+type PassProblem struct {
+	Line   int    `json:"line"`
+	Level  string `json:"level"`
+	Reason string `json:"reason"`
+	Raw    string `json:"raw,omitempty"`
 }
 
 // всё, что сервис помнит между запусками. Items индексируются строковым chrtId,
@@ -68,12 +81,15 @@ type State struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 	Confirmed bool      `json:"confirmed"`
 	// сколько проходов подряд выгрузка недостоверна: обнуление ждёт ZERO_CONFIRMATIONS
-	UnreliableStreak int              `json:"unreliableStreak,omitempty"`
-	CatalogAt        time.Time        `json:"catalogAt,omitzero"`
-	LastFullResync   time.Time        `json:"lastFullResync,omitzero"`
-	LastPass         *Pass            `json:"lastPass,omitempty"`
-	Items            map[string]*Item `json:"items"`
-	Catalog          []CatalogItem    `json:"catalog,omitempty"`
+	UnreliableStreak int       `json:"unreliableStreak,omitempty"`
+	CatalogAt        time.Time `json:"catalogAt,omitzero"`
+	// состав позиций, пропавших из выгрузки в прошлый раз: подтверждение для подозрительно большой пропажи
+	MissingHash    string           `json:"missingHash,omitempty"`
+	MissingCount   int              `json:"missingCount,omitempty"`
+	LastFullResync time.Time        `json:"lastFullResync,omitzero"`
+	LastPass       *Pass            `json:"lastPass,omitempty"`
+	Items          map[string]*Item `json:"items"`
+	Catalog        []CatalogItem    `json:"catalog,omitempty"`
 }
 
 // единственный владелец состояния. Все методы безопасны для конкурентного вызова,
@@ -263,6 +279,14 @@ func (s *Store) Item(chrtID int64) (Item, bool) {
 }
 
 // возвращает копии всех позиций. число проходов подряд, в которых выгрузке нельзя было верить.
+// SetMissing запоминает состав пропавших позиций между проходами.
+func (s *Store) SetMissing(hash string, count int) error {
+	return s.Update(func(st *State) {
+		st.MissingHash = hash
+		st.MissingCount = count
+	})
+}
+
 func (s *Store) Streak() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

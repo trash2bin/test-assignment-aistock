@@ -12,7 +12,6 @@ type Class int
 
 const (
 	ClassChange Class = iota
-	ClassIsolation
 	ClassVerify
 	ClassRetry
 	ClassResync

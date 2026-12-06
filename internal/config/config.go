@@ -183,6 +183,7 @@ func (p Problems) Error() string {
 // читает конфиг по пути (пустой путь — CONFIG_PATH, затем config.json рядом с бинарником),
 // накладывает окружение и валидирует результат. Отсутствие файла — не ошибка.
 func Load(path string) (*Config, error) {
+	loadDotEnv(".env")
 	cfg := Defaults()
 
 	if path == "" {

@@ -733,3 +733,98 @@ func TestNewSignalInterruptsLongPass(t *testing.T) {
 		t.Fatalf("новый снапшот должен прерывать проход, отправлено батчей %d", got)
 	}
 }
+
+func TestMissingBarcodeIsZeroed(t *testing.T) {
+	runner, sender, store, _ := testRunner(t, csvOf(barcodeOf(0)+";7", barcodeOf(1)+";5"), Options{})
+	runner.Pass(context.Background(), "first")
+
+	if err := os.WriteFile(runner.opts.StocksPath, []byte(csvOf(barcodeOf(0)+";7")), 0o644); err != nil {
+		t.Fatalf("rewrite csv: %v", err)
+	}
+	pass := runner.Pass(context.Background(), "second")
+
+	zeroed := false
+	for _, item := range sender.sent() {
+		if item.ChrtID == 101 && item.Amount == 0 {
+			zeroed = true
+		}
+	}
+	if !zeroed {
+		t.Fatalf("позиция, пропавшая из выгрузки, должна уйти в ноль: %+v", sender.sent())
+	}
+	if pass.Zeroed != 1 || len(pass.Warnings) == 0 {
+		t.Fatalf("обнуление пропавшей позиции должно быть видно в отчёте: %+v", pass)
+	}
+	if item, ok := store.Item(101); ok && item.Sent != 0 {
+		t.Fatalf("в состоянии остаток должен стать нулевым: %+v", item)
+	}
+}
+
+func TestMassDisappearanceNeedsConfirmation(t *testing.T) {
+	rows := make([]string, 0, 40)
+	for i := 0; i < 40; i++ {
+		rows = append(rows, barcodeOf(i)+";5")
+	}
+	runner, sender, _, _ := testRunner(t, csvOf(rows...), Options{})
+	runner.Pass(context.Background(), "first")
+
+	few := make([]string, 0, 5)
+	for i := 0; i < 5; i++ {
+		few = append(few, barcodeOf(i)+";5")
+	}
+	if err := os.WriteFile(runner.opts.StocksPath, []byte(csvOf(few...)), 0o644); err != nil {
+		t.Fatalf("rewrite csv: %v", err)
+	}
+
+	first := runner.Pass(context.Background(), "second")
+	if first.Zeroed != 0 {
+		t.Fatalf("массовая пропажа обнуляется только после подтверждения: %+v", first)
+	}
+	if len(first.Warnings) == 0 {
+		t.Fatal("подозрительная пропажа должна попадать в предупреждения")
+	}
+	if sent := sender.sent(); len(sent) != 40 {
+		t.Fatalf("второй проход не должен ничего отправлять: %d позиций", len(sent))
+	}
+
+	second := runner.Pass(context.Background(), "third")
+	if second.Zeroed != 35 {
+		t.Fatalf("тот же состав пропажи подтверждает обнуление: обнулено %d", second.Zeroed)
+	}
+}
+
+func TestStaleFileDoesNotZeroMissing(t *testing.T) {
+	runner, sender, _, _ := testRunner(t, csvOf(barcodeOf(0)+";7", barcodeOf(1)+";5"), Options{StaleAfter: time.Nanosecond})
+	runner.Pass(context.Background(), "first")
+
+	if err := os.WriteFile(runner.opts.StocksPath, []byte(csvOf(barcodeOf(0)+";7")), 0o644); err != nil {
+		t.Fatalf("rewrite csv: %v", err)
+	}
+	pass := runner.Pass(context.Background(), "second")
+	if pass.Zeroed != 0 {
+		t.Fatalf("устаревшая выгрузка не повод обнулять пропавшие позиции: %+v", pass)
+	}
+	if sent := sender.sent(); len(sent) != 2 {
+		t.Fatalf("второй проход не должен отправлять: %d", len(sent))
+	}
+}
+
+func TestNeverZeroPolicyKeepsMissing(t *testing.T) {
+	runner, sender, _, _ := testRunner(t, csvOf(barcodeOf(0)+";7", barcodeOf(1)+";5"),
+		Options{ZeroConfirmations: -1})
+	runner.Pass(context.Background(), "first")
+
+	if err := os.WriteFile(runner.opts.StocksPath, []byte(csvOf(barcodeOf(0)+";7")), 0o644); err != nil {
+		t.Fatalf("rewrite csv: %v", err)
+	}
+	pass := runner.Pass(context.Background(), "second")
+	if pass.Zeroed != 0 {
+		t.Fatalf("при ZERO_CONFIRMATIONS=-1 обнуление не выполняется: %+v", pass)
+	}
+	if len(pass.Warnings) == 0 {
+		t.Fatal("человек должен видеть, что позиции пропали")
+	}
+	if sent := sender.sent(); len(sent) != 2 {
+		t.Fatalf("второй проход не должен отправлять: %d", len(sent))
+	}
+}
