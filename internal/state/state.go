@@ -1,0 +1,252 @@
+// Пакет state хранит состояние сервиса в JSON: атомарная запись через temp+fsync+rename,
+// резервная копия .bak и восстановление из неё, если основной файл побился.
+package state
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+const schemaVersion = 1
+
+// позиция размера (chrtId) с желаемым и фактически отправленным остатком.
+// Sent меняется только после успешного ответа WB, поэтому расхождение Desired/Sent и есть очередь отправки.
+type Item struct {
+	ChrtID     int64     `json:"chrtId"`
+	Barcode    string    `json:"barcode,omitempty"`
+	VendorCode string    `json:"vendorCode,omitempty"`
+	NmID       int64     `json:"nmId,omitempty"`
+	Desired    int       `json:"desired"`
+	Sent       int       `json:"sent"`
+	SentAt     time.Time `json:"sentAt,omitzero"`
+	Attempts   int       `json:"attempts,omitempty"`
+	Terminal   bool      `json:"terminal,omitempty"`
+	LastError  string    `json:"lastError,omitempty"`
+}
+
+// результат одного прохода синхронизации для истории и интерфейса.
+type Pass struct {
+	StartedAt  time.Time `json:"startedAt"`
+	FinishedAt time.Time `json:"finishedAt"`
+	Reason     string    `json:"reason"`
+	Changed    int       `json:"changed"`
+	Sent       int       `json:"sent"`
+	Failed     int       `json:"failed"`
+	Unmapped   int       `json:"unmapped"`
+	BadRows    int       `json:"badRows"`
+	Requests   int       `json:"requests"`
+	Retries    int       `json:"retries"`
+	Verified   int       `json:"verified"`
+	DryRun     bool      `json:"dryRun"`
+	DurationMS int64     `json:"durationMs"`
+}
+
+// всё, что сервис помнит между запусками. Items индексируются строковым chrtId,
+// потому что JSON-ключи всегда строки.
+type State struct {
+	Version   int              `json:"version"`
+	UpdatedAt time.Time        `json:"updatedAt"`
+	Confirmed bool             `json:"confirmed"`
+	CatalogAt time.Time        `json:"catalogAt,omitzero"`
+	LastPass  *Pass            `json:"lastPass,omitempty"`
+	Items     map[string]*Item `json:"items"`
+}
+
+// единственный владелец состояния. Все методы безопасны для конкурентного вызова,
+// но указатели из Snapshot принадлежат копии: их можно читать и менять свободно.
+type Store struct {
+	path     string
+	mu       sync.Mutex
+	cur      State
+	warnings []string
+}
+
+// читает состояние с диска. Битый основной файл не фатален: пробуем .bak,
+// а если и он не годится — стартуем с пустого состояния и отдаём предупреждение.
+func Open(path string) (*Store, error) {
+	s := &Store{path: path}
+	s.cur = State{Version: schemaVersion, Items: map[string]*Item{}}
+
+	err := s.load(path)
+	if err == nil {
+		return s, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		s.warnings = append(s.warnings, fmt.Sprintf("состояние %s не найдено, начинаем с пустого", path))
+		return s, nil
+	}
+
+	s.warnings = append(s.warnings, fmt.Sprintf("состояние %s не читается (%v), пробуем резервную копию", path, err))
+	if berr := s.load(path + ".bak"); berr != nil {
+		s.warnings = append(s.warnings, fmt.Sprintf("резервная копия тоже недоступна (%v), начинаем с пустого", berr))
+		s.cur = State{Version: schemaVersion, Items: map[string]*Item{}}
+	}
+	return s, nil
+}
+
+func (s *Store) load(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var st State
+	if err := json.Unmarshal(data, &st); err != nil {
+		return err
+	}
+	if st.Items == nil {
+		st.Items = map[string]*Item{}
+	}
+	if st.Version == 0 {
+		st.Version = schemaVersion
+	}
+	s.cur = st
+	return nil
+}
+
+// отдаёт проблемы, замеченные при загрузке: их нужно показать в логе и в интерфейсе.
+func (s *Store) Warnings() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.warnings...)
+}
+
+// возвращает глубокую копию состояния: читатель не может случайно изменить живое состояние.
+func (s *Store) Snapshot() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.copyLocked()
+}
+
+func (s *Store) copyLocked() State {
+	cp := s.cur
+	cp.Items = make(map[string]*Item, len(s.cur.Items))
+	for k, v := range s.cur.Items {
+		if v == nil {
+			continue
+		}
+		item := *v
+		cp.Items[k] = &item
+	}
+	if s.cur.LastPass != nil {
+		p := *s.cur.LastPass
+		cp.LastPass = &p
+	}
+	return cp
+}
+
+// применяет изменение и сразу сохраняет его на диск. Если запись не удалась,
+// состояние в памяти остаётся изменённым — вызывающий решает, продолжать проход или нет.
+func (s *Store) Update(fn func(*State)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(&s.cur)
+	s.cur.UpdatedAt = time.Now().UTC()
+	return s.saveLocked()
+}
+
+func (s *Store) Save() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cur.UpdatedAt = time.Now().UTC()
+	return s.saveLocked()
+}
+
+// пишет temp-файл, сбрасывает его на диск, подменяет основной файл и сохраняет предыдущий как .bak.
+// Порядок важен: в любой момент на диске есть хотя бы один полный файл состояния.
+func (s *Store) saveLocked() error {
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("каталог состояния %s: %w", dir, err)
+	}
+
+	data, err := json.Marshal(s.cur)
+	if err != nil {
+		return fmt.Errorf("сериализация состояния: %w", err)
+	}
+
+	tmp, err := os.CreateTemp(dir, ".state-*.tmp")
+	if err != nil {
+		return fmt.Errorf("временный файл состояния: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		tmp.Close()
+		os.Remove(tmpName)
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		return fmt.Errorf("запись состояния: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("fsync состояния: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("закрытие временного файла: %w", err)
+	}
+
+	if _, err := os.Stat(s.path); err == nil {
+		if err := os.Rename(s.path, s.path+".bak"); err != nil {
+			return fmt.Errorf("резервная копия состояния: %w", err)
+		}
+	}
+	if err := os.Rename(tmpName, s.path); err != nil {
+		return fmt.Errorf("подмена состояния: %w", err)
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+// фиксирует подтверждение первого запуска: после него сервис имеет право писать в WB.
+func (s *Store) Confirm() error {
+	return s.Update(func(st *State) { st.Confirmed = true })
+}
+
+// сообщает, подтверждал ли человек первый запуск.
+func (s *Store) Confirmed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cur.Confirmed
+}
+
+// копию позиции по chrtId.
+func (s *Store) Item(chrtID int64) (Item, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.cur.Items[chrtIDKey(chrtID)]
+	if !ok || it == nil {
+		return Item{}, false
+	}
+	return *it, true
+}
+
+// возвращает копии всех позиций.
+func (s *Store) Items() []Item {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Item, 0, len(s.cur.Items))
+	for _, it := range s.cur.Items {
+		if it != nil {
+			out = append(out, *it)
+		}
+	}
+	return out
+}
+
+// сохраняет позицию без записи на диск: вызывающий сам решает, когда вызвать Save.
+func (s *Store) PutItem(it Item) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := it
+	s.cur.Items[chrtIDKey(it.ChrtID)] = &cp
+}
+
+func chrtIDKey(id int64) string { return fmt.Sprintf("%d", id) }

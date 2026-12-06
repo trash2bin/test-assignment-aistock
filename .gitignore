@@ -9,10 +9,10 @@ shpargalka.md
 data/
 logs/
 *.log
-stocksync
-stocksync.exe
 
 # Сборка и артефакты
+/stocksync
+/stocksync.exe
 dist/
 *.zip
 
