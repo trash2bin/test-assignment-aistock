@@ -320,7 +320,13 @@ func (r *Runner) fullResyncDue() bool {
 	if r.opts.FullResync <= 0 {
 		return false
 	}
-	last := r.store.Snapshot().LastFullResync
+	snap := r.store.Snapshot()
+	// сервис стоял: пока его не было, остатки в WB могли измениться без нас,
+	// поэтому память о собственных отправках больше не доказательство
+	if last := snap.LastPass; last != nil && time.Since(last.StartedAt) > r.opts.FullResync {
+		return true
+	}
+	last := snap.LastFullResync
 	if last.IsZero() {
 		return true
 	}

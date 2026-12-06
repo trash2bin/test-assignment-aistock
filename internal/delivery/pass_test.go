@@ -917,6 +917,37 @@ func TestFullResyncAfterClockJumpBack(t *testing.T) {
 	}
 }
 
+// сервис стоял сутками: пока он спал, в WB могли продать товар или поправить остаток руками,
+// поэтому своей памяти о том, что мы отправляли, верить нельзя — нужна полная сверка.
+func TestFullResyncAfterLongDowntime(t *testing.T) {
+	runner, _, store, _ := testRunner(t, csvOf(barcodeOf(0)+";5"), Options{FullResync: 15 * time.Minute})
+	if err := store.Update(func(st *state.State) {
+		st.LastFullResync = time.Now().Add(-time.Minute)
+		st.LastPass = &state.Pass{StartedAt: time.Now().Add(-72 * time.Hour)}
+	}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	if !runner.fullResyncDue() {
+		t.Fatal("после простоя остатки не сверяются заново: изменения в WB потеряются")
+	}
+}
+
+// а если сервис работает без пауз, лишних полных сверок быть не должно.
+func TestNoResyncWhileServiceKeepsRunning(t *testing.T) {
+	runner, _, store, _ := testRunner(t, csvOf(barcodeOf(0)+";5"), Options{FullResync: 15 * time.Minute})
+	if err := store.Update(func(st *state.State) {
+		st.LastFullResync = time.Now().Add(-time.Minute)
+		st.LastPass = &state.Pass{StartedAt: time.Now().Add(-30 * time.Second)}
+	}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	if runner.fullResyncDue() {
+		t.Fatal("полная сверка запускается на каждом проходе")
+	}
+}
+
 // файл меняется во время прохода: проход перезапускается, но планировщик
 // обязан продолжать брать следующие сигналы, иначе синхронизация умирает до рестарта.
 func TestRunKeepsPassingAfterInterrupt(t *testing.T) {
