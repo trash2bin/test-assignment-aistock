@@ -6,7 +6,7 @@
     <div><dt>размеров</dt><dd data-field="catalog.sizes">{{.Catalog.Sizes}}</dd></div>
     <div><dt>баркодов</dt><dd data-field="catalog.barcodes">{{.Catalog.Barcodes}}</dd></div>
     <div><dt>вне WB</dt><dd data-field="catalog.unmapped" class="{{if .Catalog.Unmapped}}bad{{end}}">{{.Catalog.Unmapped}}</dd></div>
-    <div><dt>конфликтов</dt><dd data-field="catalog.conflicts" class="{{if .Catalog.Conflicts}}bad{{end}}">{{.Catalog.Conflicts}}</dd></div>
+    <div><dt title="у одного размера в WB два баркода с разными остатками: сервис берёт меньший и пишет об этом в лог">конфликтов</dt><dd data-field="catalog.conflicts" class="{{if .Catalog.Conflicts}}bad{{end}}">{{.Catalog.Conflicts}}</dd></div>
     <div class="span-2"><dt>обновлён</dt><dd data-field="catalog.fetchedAt">{{if .Catalog.FetchedAt}}{{.Catalog.FetchedAt}}{{else}}—{{end}}</dd></div>
   </dl>
   {{if .Catalog.AgeMinutes}}<p class="hint">Кэшу {{.Catalog.AgeMinutes}} мин: каталог перечитывается сам, вручную — кнопкой «Обновить каталог».</p>{{end}}

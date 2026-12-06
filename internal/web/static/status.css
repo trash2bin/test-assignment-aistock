@@ -285,7 +285,8 @@ body.busy .button { opacity: 0.5; cursor: progress; }
 .note-info { border-left-color: var(--info); }
 .attention-item strong { font-weight: 600; }
 .attention-text { color: var(--muted); }
-.attention-action { color: var(--text); font-size: 13px; }
+.attention-action { color: var(--text); }
+.attention-item .reasons { margin-top: 4px; }
 /* пояснения — не карточки: они не требуют действий и не должны спорить с заголовком */
 .notes { margin-top: 10px; gap: 4px; }
 .notes .note {

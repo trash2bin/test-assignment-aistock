@@ -148,7 +148,9 @@ func TestStatusJSONShape(t *testing.T) {
 }
 
 func TestPageRendersEmptyState(t *testing.T) {
-	server := testServer(t, testOptions(t), state.State{})
+	opts := testOptions(t)
+	opts.VerifyAfterSend = true
+	server := testServer(t, opts, state.State{})
 
 	response := get(t, server, "/")
 	body := readBody(t, response)
@@ -544,6 +546,42 @@ func TestPageDoesNotClaimVerificationWhenDisabled(t *testing.T) {
 	}
 	if !strings.Contains(body, "VERIFY_AFTER_SEND=false") {
 		t.Fatal("причина не названа")
+	}
+}
+
+// «расхождений нет» и «проверки не было» — взаимоисключающие утверждения в одном абзаце.
+func TestPageDoesNotClaimNoDivergencesWithoutVerification(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	handler := testServer(t, opts, state.State{LastPass: &state.Pass{StartedAt: time.Now()}})
+
+	body := readBody(t, get(t, handler, "/"))
+	if strings.Contains(body, "Расхождений нет") {
+		t.Fatal("проверки не было, а страница утверждает, что расхождений нет")
+	}
+	if !strings.Contains(body, "Не проверялось") {
+		t.Fatal("страница не говорит, что сверки не было")
+	}
+}
+
+// заголовок проблемы живёт в сводке: в списке задач остаётся только действие.
+func TestAttentionDoesNotRepeatSummaryHeadline(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(opts.StocksPath, old, old); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	handler := testServer(t, opts, state.State{
+		LastPass: &state.Pass{StartedAt: time.Now(), ExportState: state.ExportOK},
+	})
+
+	body := readBody(t, get(t, handler, "/"))
+	if strings.Contains(body, "<strong>Выгрузка не обновляется</strong>") {
+		t.Fatal("заголовок проблемы повторяется в списке задач")
+	}
+	if !strings.Contains(body, "Что сделать:") {
+		t.Fatal("в списке задач пропало действие")
 	}
 }
 

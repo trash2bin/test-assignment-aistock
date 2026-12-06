@@ -642,7 +642,7 @@ func buildBanners(opts Options, snap state.State, status Status) []Banner {
 		banners = append(banners, Banner{Level: levelError,
 			Title:  "Проход завис",
 			Text:   "Проход идёт с " + status.Pass.StartedAt + " и не завершился. Отправка остатков стоит.",
-			Action: "Посмотрите лог: logs/stocksync.log. Если проход не двигается, перезапустите сервис."})
+			Action: "Посмотрите logs/stocksync.log. Если проход не двигается, перезапустите сервис."})
 	}
 	if status.Queue.AuthStuck {
 		banners = append(banners, Banner{Level: levelError,
@@ -664,14 +664,14 @@ func buildBanners(opts Options, snap state.State, status Status) []Banner {
 			Title:   "Остатки обнулены",
 			Text:    describeZeroed(last.Zeroed, opts.ZeroScope, last.DryRun),
 			Reasons: passReasons(status),
-			Action:  "Проверьте, что файл выгрузки на месте и не пустой: нули уходят, когда товара нет в файле."})
+			Action:  "Проверьте, что файл выгрузки на месте и не пустой — нули уходят, когда товара нет в файле."})
 	}
 	// пустой или нечитаемый файл уже объясняет, почему остатков нет: «не обновляется» тут шум
 	if status.File.Stale && exportUsable(status) {
 		banners = append(banners, Banner{Level: levelWarn,
 			Title:  "Выгрузка не обновляется",
 			Text:   describeStale(status.File.AgeMinutes, opts.StaleAfter),
-			Action: "Проверьте обмен со складской программой: файл должен обновляться сам."})
+			Action: "Проверьте обмен со складской программой — файл должен обновляться сам."})
 	}
 	if !status.File.Exists {
 		banners = append(banners, Banner{Level: levelError,

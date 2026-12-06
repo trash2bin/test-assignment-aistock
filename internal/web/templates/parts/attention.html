@@ -5,15 +5,19 @@
   <h2>Требует внимания: {{len .Attention}}</h2>
   <ul class="attention-list">
     {{range .Attention}}
+    {{/* заголовок и объяснение уже в сводке: здесь только действие, иначе страница повторяется */}}
     <li class="attention-item attention-{{.Level}}">
+      {{with .Action}}
+      <span class="attention-action">Что сделать: {{.}}</span>
+      {{else}}
       <strong>{{.Title}}</strong>
       <span class="attention-text">{{.Text}}</span>
+      {{end}}
       {{with .Reasons}}
       <ul class="reasons">
         {{range .}}<li>{{.}}</li>{{end}}
       </ul>
       {{end}}
-      {{with .Action}}<span class="attention-action">Что сделать: {{.}}</span>{{end}}
     </li>
     {{end}}
   </ul>
