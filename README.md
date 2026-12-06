@@ -70,6 +70,7 @@ make check   # go vet + go test -race
 | `ISOLATION_BUDGET` | `20` | сколько запросов за проход можно потратить на поиск плохой позиции в батче |
 | `SEND_MODE` | `auto` | `auto`, `per_item` или `batch` |
 | `ZERO_SCOPE` | `catalog` | что обнулять при пустой выгрузке: `catalog`, `last_known`, `warehouse` |
+| `ZERO_CONFIRMATIONS` | `2` | сколько проходов подряд должны подтвердить недостоверность файла; `0` — обнулять сразу, `-1` — не обнулять никогда |
 | `DUPLICATE_POLICY` | `min` | как сводить дубликаты: `min`, `last`, `max`, `sum` |
 | `INVALID_AMOUNT_POLICY` | `zero` | битое количество: `zero` или `skip_row` |
 | `INVALID_BARCODE_POLICY` | `skip_row` | битый баркод: `skip_row` или `zero` |

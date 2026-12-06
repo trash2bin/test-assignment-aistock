@@ -132,19 +132,22 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 	}, cached, cachedAt)
 
 	runner := delivery.NewRunner(delivery.Options{
-		StocksPath:      cfg.StocksPath,
-		WarehouseID:     cfg.WarehouseID,
-		BatchSize:       cfg.BatchSize,
-		SmallDelta:      cfg.SmallDelta,
-		SendMode:        cfg.SendMode,
-		RetryInterval:   cfg.RetryInterval.D(),
-		PriorityAging:   cfg.PriorityAging.D(),
-		QuotaReserve:    cfg.QuotaReserve,
-		RPS:             cfg.RPS,
-		DryRun:          dryRun,
-		VerifyAfterSend: cfg.VerifyAfterSend,
-		DuplicatePolicy: cfg.DuplicatePolicy,
-		Ingest:          ingestOptions(cfg),
+		StocksPath:        cfg.StocksPath,
+		WarehouseID:       cfg.WarehouseID,
+		BatchSize:         cfg.BatchSize,
+		SmallDelta:        cfg.SmallDelta,
+		SendMode:          cfg.SendMode,
+		RetryInterval:     cfg.RetryInterval.D(),
+		PriorityAging:     cfg.PriorityAging.D(),
+		QuotaReserve:      cfg.QuotaReserve,
+		RPS:               cfg.RPS,
+		DryRun:            dryRun,
+		VerifyAfterSend:   cfg.VerifyAfterSend,
+		DuplicatePolicy:   cfg.DuplicatePolicy,
+		ZeroScope:         cfg.ZeroScope,
+		ZeroConfirmations: cfg.ZeroConfirmations,
+		StaleAfter:        cfg.StaleAfter.D(),
+		Ingest:            ingestOptions(cfg),
 	}, log, st, refresher, senderFor(cfg, client, log, dryRun), client)
 
 	watcher := &delivery.Watcher{

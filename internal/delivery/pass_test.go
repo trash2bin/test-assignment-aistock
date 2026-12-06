@@ -468,7 +468,7 @@ func TestPassVerifiesSentAmounts(t *testing.T) {
 }
 
 func TestPassVerificationFailureKeepsPositions(t *testing.T) {
-	runner, _, store, _ := testRunner(t, csvOf(barcodeOf(1)+";5"), Options{VerifyAfterSend: true})
+	runner, _, store, _ := testRunner(t, csvOf(barcodeOf(1)+";5"), Options{VerifyAfterSend: true, RetryInterval: time.Millisecond})
 	runner.verifier = &fakeVerifier{err: errors.New("read failed")}
 
 	pass := runner.Pass(context.Background(), "test")

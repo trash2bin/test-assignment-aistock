@@ -178,3 +178,19 @@ func TestEffectiveDryRun(t *testing.T) {
 		})
 	}
 }
+
+func TestZeroConfirmationsValidation(t *testing.T) {
+	cases := map[int]bool{-2: false, -1: true, 0: true, 1: true, 2: true}
+	for value, ok := range cases {
+		cfg := Defaults()
+		cfg.Token = "test-token"
+		cfg.ZeroConfirmations = value
+		err := cfg.Validate()
+		if ok && err != nil {
+			t.Fatalf("ZERO_CONFIRMATIONS=%d отвергнут: %v", value, err)
+		}
+		if !ok && err == nil {
+			t.Fatalf("ZERO_CONFIRMATIONS=%d должен быть отвергнут", value)
+		}
+	}
+}

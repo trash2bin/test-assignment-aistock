@@ -95,6 +95,7 @@ type Config struct {
 	IsolationBudget    int      `json:"isolation_budget"`
 	SendMode           string   `json:"send_mode"`
 	ZeroScope          string   `json:"zero_scope"`
+	ZeroConfirmations  int      `json:"zero_confirmations"`
 
 	DuplicatePolicy      string  `json:"duplicate_policy"`
 	InvalidAmountPolicy  string  `json:"invalid_amount_policy"`
@@ -145,6 +146,7 @@ func Defaults() *Config {
 		IsolationBudget:    20,
 		SendMode:           SendAuto,
 		ZeroScope:          ZeroCatalog,
+		ZeroConfirmations:  2,
 
 		DuplicatePolicy:      DupMin,
 		InvalidAmountPolicy:  AmountZero,
@@ -299,6 +301,7 @@ var envBindings = []struct {
 	{"ISOLATION_BUDGET", setInt(func(c *Config) *int { return &c.IsolationBudget })},
 	{"SEND_MODE", setStr(func(c *Config) *string { return &c.SendMode })},
 	{"ZERO_SCOPE", setStr(func(c *Config) *string { return &c.ZeroScope })},
+	{"ZERO_CONFIRMATIONS", setInt(func(c *Config) *int { return &c.ZeroConfirmations })},
 
 	{"DUPLICATE_POLICY", setStr(func(c *Config) *string { return &c.DuplicatePolicy })},
 	{"INVALID_AMOUNT_POLICY", setStr(func(c *Config) *string { return &c.InvalidAmountPolicy })},
@@ -407,6 +410,9 @@ func (c *Config) Validate() error {
 	p = appendEnum(p, "INVALID_AMOUNT_POLICY", c.InvalidAmountPolicy, AmountZero, AmountSkip)
 	p = appendEnum(p, "INVALID_BARCODE_POLICY", c.InvalidBarcodePolicy, BarcodeSkip, BarcodeSkipPass)
 
+	if c.ZeroConfirmations < -1 {
+		p = append(p, "ZERO_CONFIRMATIONS не может быть меньше -1 (-1 отключает обнуление, 0 — обнулять сразу)")
+	}
 	if c.MaxBadRatio <= 0 || c.MaxBadRatio > 1 {
 		p = append(p, "MAX_BAD_RATIO должен быть в диапазоне (0, 1]")
 	}

@@ -3,6 +3,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -30,7 +31,11 @@ type Options struct {
 	DryRun          bool
 	VerifyAfterSend bool
 	DuplicatePolicy string
-	Ingest          ingest.Options
+	ZeroScope       string
+	// сколько проходов подряд должны подтвердить недостоверность выгрузки; -1 отключает обнуление
+	ZeroConfirmations int
+	StaleAfter        time.Duration
+	Ingest            ingest.Options
 }
 
 // отправляет порцию остатков; в dry-run реализация только считает.
@@ -107,15 +112,26 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 		r.log.Info("pass finished",
 			"reason", pass.Reason, "changed", pass.Changed, "sent", pass.Sent,
 			"failed", pass.Failed, "unmapped", pass.Unmapped, "requests", pass.Requests,
-			"duration_ms", pass.DurationMS, "dry_run", pass.DryRun)
+			"duration_ms", pass.DurationMS, "dry_run", pass.DryRun, "warnings", pass.Warnings)
 	}()
 
 	snapshot, err := ingest.Parse(r.opts.StocksPath, r.opts.Ingest)
-	if err != nil {
-		r.log.Error("export file is not usable", "path", r.opts.StocksPath, "error", err)
+	if r.handleParseError(ctx, &pass, err) {
 		return pass
 	}
+	if snapshot.Empty {
+		r.unreliable(ctx, &pass, snapshot.EmptyReason)
+		return pass
+	}
+
+	if err := r.store.SetStreak(0); err != nil {
+		r.log.Error("unreliable streak not saved", "error", err)
+	}
 	pass.BadRows = snapshot.BadRows
+	if warn := staleWarning(r.opts.StocksPath, r.opts.StaleAfter); warn != "" {
+		pass.Warnings = append(pass.Warnings, warn)
+		r.log.Warn("export file is stale", "path", r.opts.StocksPath, "stale_after", humanAge(r.opts.StaleAfter))
+	}
 
 	catalog, err := r.refresher.Get(ctx)
 	if err != nil {
@@ -146,6 +162,20 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 
 	r.drain(ctx, &pass)
 	return pass
+}
+
+// гонка записи и нечитаемый файл — разные вещи: гонку откладываем, обнулять по ней нельзя.
+func (r *Runner) handleParseError(ctx context.Context, pass *state.Pass, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, ingest.ErrFileChanged):
+		pass.Warnings = append(pass.Warnings, "файл изменился во время чтения: проход отложен")
+		return true
+	default:
+		r.unreliable(ctx, pass, "файл не читается: "+err.Error())
+		return true
+	}
 }
 
 // запрос в каталог нужен только на баркод, которого не было в прошлом проходе:

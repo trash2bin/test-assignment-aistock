@@ -30,7 +30,7 @@ type Item struct {
 	LastError  string    `json:"lastError,omitempty"`
 }
 
-// CatalogItem — одна пара «баркод — размер» из каталога WB. Кэш переживает недоступность content API:
+// одна пара «баркод — размер» из каталога WB. Кэш переживает недоступность content API:
 // без него сервис не знает chrtId и не может отправлять остатки.
 type CatalogItem struct {
 	ChrtID     int64  `json:"chrtId"`
@@ -53,20 +53,24 @@ type Pass struct {
 	Requests   int       `json:"requests"`
 	Retries    int       `json:"retries"`
 	Verified   int       `json:"verified"`
+	Zeroed     int       `json:"zeroed"`
 	DryRun     bool      `json:"dryRun"`
 	DurationMS int64     `json:"durationMs"`
+	Warnings   []string  `json:"warnings,omitempty"`
 }
 
 // всё, что сервис помнит между запусками. Items индексируются строковым chrtId,
 // потому что JSON-ключи всегда строки.
 type State struct {
-	Version   int              `json:"version"`
-	UpdatedAt time.Time        `json:"updatedAt"`
-	Confirmed bool             `json:"confirmed"`
-	CatalogAt time.Time        `json:"catalogAt,omitzero"`
-	LastPass  *Pass            `json:"lastPass,omitempty"`
-	Items     map[string]*Item `json:"items"`
-	Catalog   []CatalogItem    `json:"catalog,omitempty"`
+	Version   int       `json:"version"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	Confirmed bool      `json:"confirmed"`
+	// сколько проходов подряд выгрузка недостоверна: обнуление ждёт ZERO_CONFIRMATIONS
+	UnreliableStreak int              `json:"unreliableStreak,omitempty"`
+	CatalogAt        time.Time        `json:"catalogAt,omitzero"`
+	LastPass         *Pass            `json:"lastPass,omitempty"`
+	Items            map[string]*Item `json:"items"`
+	Catalog          []CatalogItem    `json:"catalog,omitempty"`
 }
 
 // единственный владелец состояния. Все методы безопасны для конкурентного вызова,
@@ -255,7 +259,17 @@ func (s *Store) Item(chrtID int64) (Item, bool) {
 	return *it, true
 }
 
-// возвращает копии всех позиций.
+// возвращает копии всех позиций. число проходов подряд, в которых выгрузке нельзя было верить.
+func (s *Store) Streak() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cur.UnreliableStreak
+}
+
+func (s *Store) SetStreak(n int) error {
+	return s.Update(func(st *State) { st.UnreliableStreak = n })
+}
+
 func (s *Store) Items() []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
