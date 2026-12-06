@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"stocksync/internal/config"
+	"stocksync/internal/delivery"
 	"stocksync/internal/ingest"
 	"stocksync/internal/logging"
 	"stocksync/internal/mapping"
@@ -104,9 +105,55 @@ func run() error {
 		return checkWBAPI(ctx, cfg, log, st)
 	}
 
-	<-ctx.Done()
+	runSync(ctx, cfg, log, st, dryRun)
+
 	log.Info("shutdown signal received")
 	return nil
+}
+
+// runSync поднимает наблюдателя за файлом и воркер проходов. Отправитель пока dry-run:
+// реальная запись появится вместе с политикой повторов.
+func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store, dryRun bool) {
+	cached, cachedAt := st.Catalog()
+	refresher := mapping.NewRefresher(mapping.RefresherConfig{
+		Source: clientFor(cfg, log),
+		TTL:    cfg.CatalogTTL.D(),
+		Log:    log,
+		Save:   st.SetCatalog,
+	}, cached, cachedAt)
+
+	runner := delivery.NewRunner(delivery.Options{
+		StocksPath:      cfg.StocksPath,
+		WarehouseID:     cfg.WarehouseID,
+		BatchSize:       cfg.BatchSize,
+		SmallDelta:      cfg.SmallDelta,
+		SendMode:        cfg.SendMode,
+		RetryInterval:   cfg.RetryInterval.D(),
+		PriorityAging:   cfg.PriorityAging.D(),
+		QuotaReserve:    cfg.QuotaReserve,
+		RPS:             cfg.RPS,
+		DryRun:          dryRun,
+		DuplicatePolicy: cfg.DuplicatePolicy,
+		Ingest:          ingestOptions(cfg),
+	}, log, st, refresher, delivery.DrySender{})
+
+	watcher := &delivery.Watcher{
+		Path:          cfg.StocksPath,
+		WatchInterval: cfg.WatchInterval.D(),
+		Interval:      cfg.Interval.D(),
+		Log:           log,
+	}
+
+	signals := make(chan delivery.Signal, 1)
+	go func() {
+		if err := watcher.Run(ctx, signals); err != nil {
+			log.Error("watcher stopped", "error", err)
+		}
+	}()
+	go runner.Run(ctx, signals)
+
+	signals <- delivery.SignalStart
+	<-ctx.Done()
 }
 
 func clientFor(cfg *config.Config, log *slog.Logger) *wbapi.Client {

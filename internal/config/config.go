@@ -89,6 +89,7 @@ type Config struct {
 	PriorityAging      Duration `json:"priority_aging"`
 	RetryInterval      Duration `json:"retry_interval"`
 	FullResyncInterval Duration `json:"full_resync_interval"`
+	CatalogTTL         Duration `json:"catalog_ttl"`
 	BatchSize          int      `json:"batch_size"`
 	SmallDelta         int      `json:"small_delta"`
 	IsolationBudget    int      `json:"isolation_budget"`
@@ -138,6 +139,7 @@ func Defaults() *Config {
 		PriorityAging:      Duration(10 * time.Minute),
 		RetryInterval:      Duration(30 * time.Second),
 		FullResyncInterval: Duration(15 * time.Minute),
+		CatalogTTL:         Duration(10 * time.Minute),
 		BatchSize:          1000,
 		SmallDelta:         20,
 		IsolationBudget:    20,
@@ -291,6 +293,7 @@ var envBindings = []struct {
 	{"PRIORITY_AGING", setDur(func(c *Config) *Duration { return &c.PriorityAging })},
 	{"RETRY_INTERVAL", setDur(func(c *Config) *Duration { return &c.RetryInterval })},
 	{"FULL_RESYNC_INTERVAL", setDur(func(c *Config) *Duration { return &c.FullResyncInterval })},
+	{"CATALOG_TTL", setDur(func(c *Config) *Duration { return &c.CatalogTTL })},
 	{"BATCH_SIZE", setInt(func(c *Config) *int { return &c.BatchSize })},
 	{"SMALL_DELTA", setInt(func(c *Config) *int { return &c.SmallDelta })},
 	{"ISOLATION_BUDGET", setInt(func(c *Config) *int { return &c.IsolationBudget })},
@@ -382,6 +385,9 @@ func (c *Config) Validate() error {
 	}
 	if c.RetryInterval.D() < time.Second {
 		p = append(p, "RETRY_INTERVAL не может быть меньше 1s")
+	}
+	if c.CatalogTTL.D() < time.Minute {
+		p = append(p, "CATALOG_TTL не может быть меньше 1m")
 	}
 	if c.FullResyncInterval.D() < c.Interval.D() {
 		p = append(p, "FULL_RESYNC_INTERVAL не может быть меньше SYNC_INTERVAL")
