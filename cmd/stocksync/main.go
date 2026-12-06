@@ -1,5 +1,5 @@
 // Точка входа сервиса: конфиг, логи, состояние, затем конвейер синхронизации и интерфейс.
-// Флаги -check, -catalog, -check-wb и -once дают разовые запуски без постоянной работы.
+// Флаги -check, -catalog, -check-wb, -once и -healthcheck дают разовые запуски без постоянной работы.
 package main
 
 import (
@@ -37,8 +37,14 @@ func run() error {
 		catalogDump = flag.Bool("catalog", false, "прочитать каталог WB, сверить с выгрузкой и выйти")
 		checkWB     = flag.Bool("check-wb", false, "проверить доступ к WB без изменения остатков и выйти")
 		once        = flag.Bool("once", false, "выполнить один проход и выйти")
+		healthz     = flag.Bool("healthcheck", false, "спросить /healthz у работающего сервиса и выйти с кодом 0 или 1")
 	)
 	flag.Parse()
+
+	// конфиг может быть неполным: healthcheck нужен и тогда, когда сервис не стартовал
+	if *healthz {
+		return runHealthcheck(*configPath)
+	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {

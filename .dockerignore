@@ -1,0 +1,25 @@
+# В образ не попадает ничего, что не нужно для сборки: секреты, данные, артефакты и скриншоты.
+.git
+.github
+.env
+.env.*
+!.env.example
+shpargalka.md
+config.json
+*.token
+*.log
+data/
+logs/
+dist/
+stocksync
+stocksync.exe
+*.zip
+.DS_Store
+.idea/
+.vscode/
+.pi/
+.playwright-mcp/
+openspec/
+README.md
+ЗАДАНИЕ.md
+AGENTS.md
