@@ -180,3 +180,23 @@ func TestFromItemsKeepsEmptyBarcodeOut(t *testing.T) {
 		t.Error("пустой баркод попал в индекс")
 	}
 }
+
+func TestCatalogKeepsBarcodeOnSize(t *testing.T) {
+	catalog := NewCatalog()
+	catalog.Add([]wbapi.Card{{
+		NmID:       1,
+		VendorCode: "TS-1",
+		Sizes: []wbapi.CardSize{{
+			ChrtID: 11,
+			SKUs:   []string{"2000000000011", "2000000000012"},
+		}},
+	}})
+
+	entry, ok := catalog.ByChrtID[11]
+	if !ok || entry.Barcode != "2000000000011" {
+		t.Fatalf("size must keep its first barcode: %+v", entry)
+	}
+	if len(catalog.ByBarcode) != 2 {
+		t.Fatalf("both barcodes must be indexed, got %d", len(catalog.ByBarcode))
+	}
+}

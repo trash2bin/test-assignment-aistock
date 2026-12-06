@@ -12,7 +12,10 @@ import (
 	"stocksync/internal/wbapi"
 )
 
-const maxAttemptsBeforeDemotion = 5
+const (
+	maxAttemptsBeforeDemotion = 5
+	verifyAttempts            = 3
+)
 
 type Options struct {
 	StocksPath      string
@@ -25,6 +28,7 @@ type Options struct {
 	QuotaReserve    float64
 	RPS             float64
 	DryRun          bool
+	VerifyAfterSend bool
 	DuplicatePolicy string
 	Ingest          ingest.Options
 }
@@ -32,6 +36,11 @@ type Options struct {
 // отправляет порцию остатков; в dry-run реализация только считает.
 type Sender interface {
 	Send(ctx context.Context, warehouse int64, items []wbapi.StockItem) (wbapi.Outcome, error)
+}
+
+// читает остатки обратно: подтверждением считается только совпавшее значение.
+type Verifier interface {
+	Stocks(ctx context.Context, warehouse int64, chrtIDs []int64) (map[int64]int, error)
 }
 
 // считает отправку без обращения к WB: план прохода виден, остатки не меняются.
@@ -51,6 +60,7 @@ type Runner struct {
 	store     *state.Store
 	refresher *mapping.Refresher
 	sender    Sender
+	verifier  Verifier
 
 	queue         *Queue
 	quota         *Quota
@@ -58,13 +68,14 @@ type Runner struct {
 	authFailed    bool
 }
 
-func NewRunner(opts Options, log *slog.Logger, store *state.Store, refresher *mapping.Refresher, sender Sender) *Runner {
+func NewRunner(opts Options, log *slog.Logger, store *state.Store, refresher *mapping.Refresher, sender Sender, verifier Verifier) *Runner {
 	return &Runner{
 		opts:          opts,
 		log:           log,
 		store:         store,
 		refresher:     refresher,
 		sender:        sender,
+		verifier:      verifier,
 		queue:         NewQueue(opts.PriorityAging),
 		quota:         NewQuota(opts.RPS, opts.QuotaReserve),
 		knownUnmapped: make(map[string]struct{}),
@@ -86,9 +97,9 @@ func (r *Runner) Run(ctx context.Context, signals <-chan Signal) {
 	}
 }
 
-func (r *Runner) Pass(ctx context.Context, reason string) state.Pass {
+func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 	started := time.Now()
-	pass := state.Pass{StartedAt: started.UTC(), Reason: reason, DryRun: r.opts.DryRun}
+	pass = state.Pass{StartedAt: started.UTC(), Reason: reason, DryRun: r.opts.DryRun}
 	defer func() {
 		pass.FinishedAt = time.Now().UTC()
 		pass.DurationMS = time.Since(started).Milliseconds()
@@ -189,7 +200,6 @@ func (r *Runner) drain(ctx context.Context, pass *state.Pass) {
 		if err := r.quota.Take(ctx, retry); err != nil {
 			return
 		}
-		pass.Requests++
 		r.sendBatch(ctx, items, pass)
 		if r.authFailed {
 			return
@@ -204,6 +214,7 @@ func (r *Runner) sendBatch(ctx context.Context, items []*Item, pass *state.Pass)
 	}
 
 	outcome, err := r.sender.Send(ctx, r.opts.WarehouseID, batch)
+	pass.Requests += max(outcome.Requests, 1)
 	if err != nil {
 		if apiErr, ok := wbapi.AsAPIError(err); ok && apiErr.IsAuth() {
 			r.log.Error("authorization failed, sending stopped until restart", "status", apiErr.Status)
@@ -212,27 +223,45 @@ func (r *Runner) sendBatch(ctx context.Context, items []*Item, pass *state.Pass)
 			r.log.Warn("batch failed, items requeued", "items", len(items), "error", err)
 		}
 		pass.Failed += len(items)
-		r.requeue(items)
+		r.requeue(items, ClassRetry)
 		return
 	}
 
 	if !r.opts.DryRun {
 		r.applyOutcome(items, outcome)
 	}
+
+	failed := make(map[int64]struct{}, len(outcome.Failed))
+	for _, chrtID := range outcome.Failed {
+		failed[chrtID] = struct{}{}
+	}
 	applied := make(map[int64]struct{}, len(outcome.Applied))
 	for _, chrtID := range outcome.Applied {
 		applied[chrtID] = struct{}{}
 	}
+
+	confirmed := make([]*Item, 0, len(items))
 	for _, item := range items {
-		if _, ok := applied[item.ChrtID]; ok {
-			pass.Sent++
+		if _, ok := failed[item.ChrtID]; ok {
+			pass.Failed++
+			r.requeue([]*Item{item}, ClassRetry)
 			continue
 		}
-		pass.Failed++
+		if _, rejected := outcome.Rejected[item.ChrtID]; rejected {
+			pass.Failed++
+			continue
+		}
+		pass.Sent++
+		if _, ok := applied[item.ChrtID]; ok {
+			confirmed = append(confirmed, item)
+		}
+	}
+
+	if r.opts.VerifyAfterSend && !r.opts.DryRun && len(confirmed) > 0 {
+		r.verify(ctx, confirmed, pass)
 	}
 }
 
-// фиксирует подтверждённые остатки: только после ответа WB позиция считается отправленной.
 func (r *Runner) applyOutcome(items []*Item, outcome wbapi.Outcome) {
 	applied := make(map[int64]struct{}, len(outcome.Applied))
 	for _, chrtID := range outcome.Applied {
@@ -264,17 +293,83 @@ func (r *Runner) applyOutcome(items []*Item, outcome wbapi.Outcome) {
 	}
 }
 
-func (r *Runner) requeue(items []*Item) {
+func (r *Runner) requeue(items []*Item, class Class) {
 	next := time.Now().Add(r.opts.RetryInterval)
 	for _, item := range items {
 		item.Attempts++
-		item.Class = ClassRetry
+		item.Class = class
 		if item.Attempts >= maxAttemptsBeforeDemotion {
 			item.Class = ClassResync
 		}
 		item.NotBefore = next
 		r.queue.Push(*item)
 	}
+}
+
+// verify читает отправленное обратно: без подтверждения остаток не считается применённым.
+func (r *Runner) verify(ctx context.Context, items []*Item, pass *state.Pass) {
+	if r.verifier == nil {
+		return
+	}
+	chrtIDs := make([]int64, 0, len(items))
+	for _, item := range items {
+		chrtIDs = append(chrtIDs, item.ChrtID)
+	}
+	var stocks map[int64]int
+	var err error
+	for attempt := 1; attempt <= verifyAttempts; attempt++ {
+		if err := r.quota.Take(ctx, true); err != nil {
+			return
+		}
+		pass.Requests++
+		stocks, err = r.verifier.Stocks(ctx, r.opts.WarehouseID, chrtIDs)
+		if err == nil {
+			break
+		}
+		if !retryableRead(err) || attempt == verifyAttempts {
+			break
+		}
+		var retryAfter time.Duration
+		if apiErr, ok := wbapi.AsAPIError(err); ok {
+			retryAfter = apiErr.RetryAfter
+		}
+		delay := wbapi.RetryDelay(r.opts.RetryInterval, retryAfter)
+		r.log.Warn("verification read failed, retrying", "attempt", attempt, "error", err, "delay", delay)
+		if err := sleepUntil(ctx, time.Now().Add(delay)); err != nil {
+			return
+		}
+	}
+	if err != nil {
+		r.log.Error("verification read failed, amounts stay unconfirmed", "items", len(chrtIDs), "error", err)
+		return
+	}
+
+	for _, item := range items {
+		actual, found := stocks[item.ChrtID]
+		if found && actual == item.Amount {
+			pass.Verified++
+			continue
+		}
+		r.log.Error("stock did not apply",
+			"chrt_id", item.ChrtID, "want", item.Amount, "got", actual, "found", found)
+		r.store.PutItem(state.Item{
+			ChrtID:  item.ChrtID,
+			Barcode: item.Barcode,
+			Desired: item.Amount,
+			Sent:    actual,
+			SentAt:  time.Now().UTC(),
+		})
+		pass.Failed++
+		r.requeue([]*Item{item}, ClassVerify)
+	}
+	if err := r.store.Save(); err != nil {
+		r.log.Error("state save failed", "error", err)
+	}
+}
+
+func retryableRead(err error) bool {
+	apiErr, ok := wbapi.AsAPIError(err)
+	return !ok || apiErr.IsRetryable()
 }
 
 func (r *Runner) batchLimit() int {

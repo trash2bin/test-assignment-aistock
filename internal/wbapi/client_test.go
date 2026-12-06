@@ -285,3 +285,21 @@ func TestLargeBodyIsTruncatedAndMovedToDebug(t *testing.T) {
 		t.Fatalf("expected one summary record: %s", out)
 	}
 }
+
+func TestLimiterCountsFromResponseEnd(t *testing.T) {
+	limiter := NewLimiter(10)
+	if err := limiter.Wait(context.Background()); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	limiter.Observe()
+
+	start := time.Now()
+	if err := limiter.Wait(context.Background()); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 80*time.Millisecond {
+		t.Fatalf("second slot came after %s, want a full interval after the response", elapsed)
+	}
+}

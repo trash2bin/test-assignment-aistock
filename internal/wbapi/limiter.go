@@ -67,6 +67,17 @@ func (l *Limiter) randomJitter() time.Duration {
 	return time.Duration(rand.Int64N(int64(l.jitter)))
 }
 
+// Observe сдвигает следующий слот от момента ответа: WB считает секунду от завершения
+// запроса, и медленный ответ иначе съедает наш запас.
+func (l *Limiter) Observe() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	next := time.Now().Add(l.interval + l.randomJitter())
+	if next.After(l.next) {
+		l.next = next
+	}
+}
+
 // останавливает выдачу разрешений на d: так сервис соблюдает паузу из 429 и бан.
 func (l *Limiter) Block(d time.Duration) {
 	if d <= 0 {

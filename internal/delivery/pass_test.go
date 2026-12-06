@@ -159,7 +159,7 @@ func testRunner(t *testing.T, csv string, opts Options) (*Runner, *fakeSender, *
 			ReadAttempts:         1,
 		}
 	}
-	return NewRunner(opts, log, store, refresher, sender), sender, store, source
+	return NewRunner(opts, log, store, refresher, sender, nil), sender, store, source
 }
 
 func csvOf(rows ...string) string {
@@ -304,7 +304,7 @@ func TestPassAbortsWithoutCatalog(t *testing.T) {
 			MaxBadRatio:          0.05,
 			ReadAttempts:         1,
 		},
-	}, log, store, refresher, sender)
+	}, log, store, refresher, sender, nil)
 
 	pass := runner.Pass(context.Background(), "test")
 	if pass.Sent != 0 || sender.calls() != 0 {
@@ -422,4 +422,99 @@ func TestPassStopsOnAuthError(t *testing.T) {
 	if calls := sender.calls(); calls != 1 {
 		t.Fatalf("sender calls = %d, want 1: no retry after auth failure", calls)
 	}
+}
+
+type fakeVerifier struct {
+	mu     sync.Mutex
+	stocks map[int64]int
+	err    error
+	calls  int
+}
+
+func (f *fakeVerifier) Stocks(ctx context.Context, warehouse int64, chrtIDs []int64) (map[int64]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make(map[int64]int, len(chrtIDs))
+	for _, chrtID := range chrtIDs {
+		if amount, ok := f.stocks[chrtID]; ok {
+			out[chrtID] = amount
+		}
+	}
+	return out, nil
+}
+
+func TestPassVerifiesSentAmounts(t *testing.T) {
+	runner, _, _, _ := testRunner(t, csvOf(barcodeOf(1)+";5", barcodeOf(2)+";7"), Options{VerifyAfterSend: true, SendMode: "batch"})
+	verifier := &fakeVerifier{stocks: map[int64]int{101: 5, 102: 1}}
+	runner.verifier = verifier
+
+	pass := runner.Pass(context.Background(), "test")
+	if verifier.calls != 1 {
+		t.Fatalf("verification reads = %d, want 1", verifier.calls)
+	}
+	if pass.Verified != 1 || pass.Failed != 1 {
+		t.Fatalf("pass = %+v, want one verified and one failed", pass)
+	}
+	if runner.queue.Len() != 1 {
+		t.Fatalf("mismatched position must go back to the queue, len = %d", runner.queue.Len())
+	}
+	if class := runner.queue.items[0].Class; class != ClassVerify {
+		t.Fatalf("class = %v, want %v", class, ClassVerify)
+	}
+}
+
+func TestPassVerificationFailureKeepsPositions(t *testing.T) {
+	runner, _, store, _ := testRunner(t, csvOf(barcodeOf(1)+";5"), Options{VerifyAfterSend: true})
+	runner.verifier = &fakeVerifier{err: errors.New("read failed")}
+
+	pass := runner.Pass(context.Background(), "test")
+	if pass.Sent != 1 || pass.Verified != 0 {
+		t.Fatalf("pass = %+v", pass)
+	}
+	item, _ := store.Item(101)
+	if item.Sent != 5 {
+		t.Fatalf("unconfirmed amount must not be treated as verified: %+v", item)
+	}
+}
+
+func TestPassSkipsVerificationInDryRun(t *testing.T) {
+	runner, _, _, _ := testRunner(t, csvOf(barcodeOf(1)+";5"), Options{VerifyAfterSend: true, DryRun: true})
+	verifier := &fakeVerifier{stocks: map[int64]int{101: 5}}
+	runner.verifier = verifier
+
+	runner.Pass(context.Background(), "dry")
+	if verifier.calls != 0 {
+		t.Fatalf("dry run must not read stocks back, calls = %d", verifier.calls)
+	}
+}
+
+func TestPassRetriesVerificationRead(t *testing.T) {
+	runner, _, _, _ := testRunner(t, csvOf(barcodeOf(1)+";5"), Options{VerifyAfterSend: true, RetryInterval: time.Millisecond})
+	verifier := &flakyVerifier{stocks: map[int64]int{101: 5}}
+	runner.verifier = verifier
+
+	pass := runner.Pass(context.Background(), "test")
+	if verifier.calls != 2 {
+		t.Fatalf("verification reads = %d, want 2: first one is retried", verifier.calls)
+	}
+	if pass.Verified != 1 || pass.Failed != 0 {
+		t.Fatalf("pass = %+v", pass)
+	}
+}
+
+type flakyVerifier struct {
+	stocks map[int64]int
+	calls  int
+}
+
+func (f *flakyVerifier) Stocks(ctx context.Context, warehouse int64, chrtIDs []int64) (map[int64]int, error) {
+	f.calls++
+	if f.calls == 1 {
+		return nil, &wbapi.APIError{Status: 429, RetryAfter: time.Millisecond}
+	}
+	return f.stocks, nil
 }

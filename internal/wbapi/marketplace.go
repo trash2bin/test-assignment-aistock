@@ -47,6 +47,8 @@ type StockItem struct {
 type Outcome struct {
 	Applied  []int64
 	Rejected map[int64]string
+	Failed   []int64
+	Requests int
 }
 
 func (c *Client) Warehouses(ctx context.Context) ([]Warehouse, error) {
@@ -113,7 +115,7 @@ func (c *Client) SetStocks(ctx context.Context, warehouse int64, items []StockIt
 		for _, item := range items {
 			applied = append(applied, item.ChrtID)
 		}
-		return Outcome{Applied: applied}, nil
+		return Outcome{Applied: applied, Requests: 1}, nil
 	}
 
 	apiErr, ok := AsAPIError(err)
@@ -125,7 +127,7 @@ func (c *Client) SetStocks(ctx context.Context, warehouse int64, items []StockIt
 	if len(rejected) == 0 {
 		return Outcome{}, err
 	}
-	out := Outcome{Rejected: rejected, Applied: make([]int64, 0, len(items)-len(rejected))}
+	out := Outcome{Rejected: rejected, Applied: make([]int64, 0, len(items)-len(rejected)), Requests: 1}
 	for _, item := range items {
 		if _, bad := rejected[item.ChrtID]; !bad {
 			out.Applied = append(out.Applied, item.ChrtID)

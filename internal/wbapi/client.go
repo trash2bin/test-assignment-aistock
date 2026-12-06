@@ -157,6 +157,7 @@ func (c *Client) doJSON(ctx context.Context, lim *Limiter, method, rawURL string
 	}
 	defer resp.Body.Close()
 
+	lim.Observe()
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 	if readErr != nil {
 		c.log.Warn("wb response read failed",

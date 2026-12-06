@@ -111,12 +111,21 @@ func run() error {
 	return nil
 }
 
+// senderFor выбирает отправителя: без подтверждения сервис только считает план.
+func senderFor(cfg *config.Config, client *wbapi.Client, log *slog.Logger, dryRun bool) delivery.Sender {
+	if dryRun {
+		return delivery.DrySender{}
+	}
+	return delivery.NewWBSender(client, log, cfg.IsolationBudget)
+}
+
 // runSync поднимает наблюдателя за файлом и воркер проходов. Отправитель пока dry-run:
 // реальная запись появится вместе с политикой повторов.
 func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store, dryRun bool) {
+	client := clientFor(cfg, log)
 	cached, cachedAt := st.Catalog()
 	refresher := mapping.NewRefresher(mapping.RefresherConfig{
-		Source: clientFor(cfg, log),
+		Source: client,
 		TTL:    cfg.CatalogTTL.D(),
 		Log:    log,
 		Save:   st.SetCatalog,
@@ -133,9 +142,10 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 		QuotaReserve:    cfg.QuotaReserve,
 		RPS:             cfg.RPS,
 		DryRun:          dryRun,
+		VerifyAfterSend: cfg.VerifyAfterSend,
 		DuplicatePolicy: cfg.DuplicatePolicy,
 		Ingest:          ingestOptions(cfg),
-	}, log, st, refresher, delivery.DrySender{})
+	}, log, st, refresher, senderFor(cfg, client, log, dryRun), client)
 
 	watcher := &delivery.Watcher{
 		Path:          cfg.StocksPath,

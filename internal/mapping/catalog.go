@@ -48,9 +48,7 @@ func (c *Catalog) Add(cards []wbapi.Card) {
 				VendorCode: card.VendorCode,
 				TechSize:   size.TechSize,
 			}
-			if _, ok := c.ByChrtID[size.ChrtID]; !ok {
-				c.ByChrtID[size.ChrtID] = entry
-			}
+			primary := ""
 			for _, sku := range size.SKUs {
 				if sku == "" {
 					continue
@@ -62,8 +60,16 @@ func (c *Catalog) Add(cards []wbapi.Card) {
 					}
 					continue
 				}
-				entry.Barcode = sku
-				c.ByBarcode[sku] = entry
+				byBarcode := entry
+				byBarcode.Barcode = sku
+				c.ByBarcode[sku] = byBarcode
+				if primary == "" {
+					primary = sku
+				}
+			}
+			entry.Barcode = primary
+			if _, ok := c.ByChrtID[size.ChrtID]; !ok {
+				c.ByChrtID[size.ChrtID] = entry
 			}
 		}
 	}
