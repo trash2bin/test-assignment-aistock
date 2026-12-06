@@ -43,6 +43,7 @@ type Options struct {
 	ZeroScope     string
 	StocksPath    string
 	Interval      time.Duration
+	StuckAfter    time.Duration
 	Runtime       Runtime
 }
 
@@ -351,9 +352,12 @@ func buildRunning(opts Options, now time.Time) Running {
 	if started.IsZero() {
 		return Running{}
 	}
-	limit := 5 * time.Minute
-	if opts.Interval > 0 {
-		limit = max(2*opts.Interval, time.Minute)
+	limit := opts.StuckAfter
+	if limit <= 0 {
+		limit = 5 * time.Minute
+		if opts.Interval > 0 {
+			limit = max(2*opts.Interval, time.Minute)
+		}
 	}
 	return Running{
 		InProgress: true,

@@ -89,6 +89,7 @@ type Config struct {
 	PriorityAging      Duration `json:"priority_aging"`
 	RetryInterval      Duration `json:"retry_interval"`
 	FullResyncInterval Duration `json:"full_resync_interval"`
+	AuthRetryInterval  Duration `json:"auth_retry_interval"`
 	CatalogTTL         Duration `json:"catalog_ttl"`
 	BatchSize          int      `json:"batch_size"`
 	SmallDelta         int      `json:"small_delta"`
@@ -123,7 +124,6 @@ type Config struct {
 // возвращает безопасные настройки: запись выключена до подтверждения, политики щадящие.
 func Defaults() *Config {
 	return &Config{
-		WarehouseID:    918681,
 		ContentURL:     "https://content-api.essentq.ru",
 		MarketplaceURL: "https://marketplace-api.essentq.ru",
 		CommonURL:      "https://common-api.essentq.ru",
@@ -140,6 +140,7 @@ func Defaults() *Config {
 		PriorityAging:      Duration(10 * time.Minute),
 		RetryInterval:      Duration(30 * time.Second),
 		FullResyncInterval: Duration(15 * time.Minute),
+		AuthRetryInterval:  Duration(5 * time.Minute),
 		CatalogTTL:         Duration(10 * time.Minute),
 		BatchSize:          1000,
 		SmallDelta:         20,
@@ -295,6 +296,7 @@ var envBindings = []struct {
 	{"PRIORITY_AGING", setDur(func(c *Config) *Duration { return &c.PriorityAging })},
 	{"RETRY_INTERVAL", setDur(func(c *Config) *Duration { return &c.RetryInterval })},
 	{"FULL_RESYNC_INTERVAL", setDur(func(c *Config) *Duration { return &c.FullResyncInterval })},
+	{"AUTH_RETRY_INTERVAL", setDur(func(c *Config) *Duration { return &c.AuthRetryInterval })},
 	{"CATALOG_TTL", setDur(func(c *Config) *Duration { return &c.CatalogTTL })},
 	{"BATCH_SIZE", setInt(func(c *Config) *int { return &c.BatchSize })},
 	{"SMALL_DELTA", setInt(func(c *Config) *int { return &c.SmallDelta })},

@@ -112,11 +112,16 @@ type Snapshot struct {
 	Positions   []Position `json:"positions"`
 	Problems    []Problem  `json:"problems"`
 	Omitted     int        `json:"omittedProblems,omitempty"`
+	// ошибки за пределами списка: иначе усечённый отчёт выглядит безобидно, хотя склад обнуляется
+	CriticalOmitted int `json:"criticalOmitted,omitempty"`
 }
 
 func (s *Snapshot) addProblem(line int, level, reason string) {
 	if len(s.Problems) >= maxProblems {
 		s.Omitted++
+		if level == LevelError {
+			s.CriticalOmitted++
+		}
 		return
 	}
 	s.Problems = append(s.Problems, Problem{Line: line, Level: level, Reason: reason, Raw: ""})
@@ -146,6 +151,9 @@ func (s *Snapshot) Warnings() int {
 
 // есть ли в отчёте запись уровня ERROR.
 func (s *Snapshot) Critical() bool {
+	if s.CriticalOmitted > 0 {
+		return true
+	}
 	for _, p := range s.Problems {
 		if p.Level == LevelError {
 			return true

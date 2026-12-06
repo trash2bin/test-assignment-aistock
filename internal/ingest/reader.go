@@ -87,10 +87,12 @@ func decode(data []byte) (string, string) {
 
 // выбирает разделитель по первой строке. При равенстве побеждает `;`:
 // это формат выгрузки, а запятая чаще встречается внутри значений.
-func detectDelimiter(line string) (rune, string) {
-	semi := strings.Count(line, ";")
-	comma := strings.Count(line, ",")
-	tab := strings.Count(line, "\t")
+// разделитель считаем по всему файлу: титульная строка с запятой не должна
+// перебивать настоящий разделитель данных.
+func detectDelimiter(text string) (rune, string) {
+	semi := strings.Count(text, ";")
+	comma := strings.Count(text, ",")
+	tab := strings.Count(text, "\t")
 
 	best, count := ';', semi
 	if comma > count {
@@ -100,6 +102,15 @@ func detectDelimiter(line string) (rune, string) {
 		best = '\t'
 	}
 	return best, string(best)
+}
+
+// переводы строк CR без LF встречаются в выгрузках 1С: без нормализации весь файл
+// читается как одна строка заголовка, и склад обнуляется как «пустая выгрузка».
+func normalizeNewlines(text string) string {
+	if !strings.Contains(text, "\r") || strings.Contains(text, "\r\n") {
+		return text
+	}
+	return strings.ReplaceAll(text, "\r", "\n")
 }
 
 func firstNonEmptyLine(text string) string {

@@ -319,3 +319,63 @@ func hasReason(snap *Snapshot, substr string) bool {
 	}
 	return false
 }
+
+func TestCROnlyFileIsParsed(t *testing.T) {
+	path := writeTemp(t, "stocks.csv", "баркод;остаток\r2096645976150;5\r2000170291473;7\r")
+	snap := mustParse(t, path, Options{})
+
+	if snap.Rows != 2 || len(snap.Positions) != 2 {
+		t.Fatalf("файл с переводами строк CR должен разбираться: rows = %d, позиций %d",
+			snap.Rows, len(snap.Positions))
+	}
+	if snap.Empty {
+		t.Fatal("непустой файл не должен считаться пустой выгрузкой")
+	}
+}
+
+func TestDelimiterComesFromDataNotTitle(t *testing.T) {
+	path := writeTemp(t, "stocks.csv", "Выгрузка остатков, склад основной\n2096645976150;5\n2000170291473;7\n")
+	snap := mustParse(t, path, Options{})
+
+	if snap.Delimiter != ";" {
+		t.Fatalf("разделитель должен определяться по данным, получено %q", snap.Delimiter)
+	}
+	if len(snap.Positions) != 2 || snap.BadRows != 0 {
+		t.Fatalf("позиций %d, битых строк %d", len(snap.Positions), snap.BadRows)
+	}
+}
+
+func TestCriticalSurvivesProblemTruncation(t *testing.T) {
+	var builder strings.Builder
+	builder.WriteString("баркод;остаток\n")
+	for i := 0; i < 400; i++ {
+		builder.WriteString("мусор;1\n")
+	}
+	path := writeTemp(t, "stocks.csv", builder.String())
+	snap := mustParse(t, path, Options{MaxBadRatio: 0.05})
+
+	if !snap.Critical() {
+		t.Fatalf("при %d битых строках отчёт обязан быть критичным, omitted = %d", snap.BadRows, snap.Omitted)
+	}
+}
+
+func TestSumPolicyRespectsMaxAmount(t *testing.T) {
+	path := writeTemp(t, "stocks.csv", "баркод;остаток\n2096645976150;60000\n2096645976150;60000\n")
+	snap := mustParse(t, path, Options{DuplicatePolicy: DupSum, MaxAmount: 100000})
+
+	if len(snap.Positions) != 1 {
+		t.Fatalf("позиций %d", len(snap.Positions))
+	}
+	if snap.Positions[0].Amount != 100000 {
+		t.Fatalf("сумма дублей должна упираться в максимум: %d", snap.Positions[0].Amount)
+	}
+}
+
+func TestAmountWithUnderscoreIsRejected(t *testing.T) {
+	path := writeTemp(t, "stocks.csv", "баркод;остаток\n2096645976150;1_0\n")
+	snap := mustParse(t, path, Options{})
+
+	if len(snap.Positions) == 1 && snap.Positions[0].Amount == 10 {
+		t.Fatal("запись 1_0 не является числом остатка")
+	}
+}

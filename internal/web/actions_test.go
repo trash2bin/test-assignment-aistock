@@ -117,6 +117,33 @@ func TestOpsReportFailure(t *testing.T) {
 	}
 }
 
+func TestActionRejectsForeignOrigin(t *testing.T) {
+	_, handler := testActionServer(t, testActions(t))
+
+	request := httptest.NewRequest(http.MethodPost, "/actions/pass", nil)
+	request.Header.Set("Origin", "https://evil.example")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("чужой Origin должен получать 403, получено %d", recorder.Code)
+	}
+}
+
+func TestActionAcceptsSameOrigin(t *testing.T) {
+	server, handler := testActionServer(t, testActions(t))
+
+	request := httptest.NewRequest(http.MethodPost, "/actions/pass", nil)
+	request.Header.Set("Origin", "http://"+request.Host)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("свой Origin должен проходить, получено %d: %s", recorder.Code, recorder.Body.String())
+	}
+	waitIdle(t, server)
+}
+
 func TestActionUnknownKind(t *testing.T) {
 	_, handler := testActionServer(t, nil)
 
@@ -319,9 +346,48 @@ func testActionServer(t *testing.T, actions *Actions) (*Server, http.Handler) {
 	return server, server.Handler()
 }
 
+// операция пишет в каталог теста: даём ей закончить, иначе t.TempDir не уберётся.
+func waitIdle(t *testing.T, server *Server) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for server.ops.Running() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func post(t *testing.T, handler http.Handler, path string) *http.Response {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, nil))
 	return recorder.Result()
+}
+
+func TestOpsSurvivePanic(t *testing.T) {
+	ops := NewOps(nil)
+
+	op, err := ops.Start(ActionPass, "проход", func(ctx context.Context) (string, []OpDetail, error) {
+		panic("boom")
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	finished := waitForOp(t, ops, op.ID, OpError)
+	if finished.Message == "" {
+		t.Fatal("паника должна попадать в журнал как ошибка операции")
+	}
+	if ops.Running() {
+		t.Fatal("после паники сервис обязан принимать следующие операции")
+	}
+}
+
+func TestLongPassIsNotStuck(t *testing.T) {
+	opts := testOptions(t)
+	opts.StuckAfter = time.Hour
+	opts.Runtime.PassStarted = func() time.Time { return time.Now().Add(-10 * time.Minute) }
+
+	status := Build(time.Now(), opts, state.State{})
+	if status.Pass.Stuck {
+		t.Fatalf("проход на 3000 позиций идёт десятки минут — это не зависание: %+v", status.Pass)
+	}
 }

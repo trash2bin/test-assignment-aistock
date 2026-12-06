@@ -13,20 +13,27 @@ type WBSender struct {
 	client *wbapi.Client
 	log    *slog.Logger
 	limit  int
+	left   int
 }
 
 func NewWBSender(client *wbapi.Client, log *slog.Logger, isolationBudget int) *WBSender {
-	return &WBSender{client: client, log: log, limit: isolationBudget}
+	return &WBSender{client: client, log: log, limit: isolationBudget, left: isolationBudget}
+}
+
+// ResetBudget открывает бюджет изоляции заново: он считается на проход, а не на батч.
+func (s *WBSender) ResetBudget() {
+	s.left = s.limit
 }
 
 // состояние одного поиска: бюджет запросов и половины, отложенные до конца.
 type isolation struct {
 	budget   int
 	deferred []wbapi.StockItem
+	onSpend  func(int)
 }
 
 func (s *WBSender) Send(ctx context.Context, warehouse int64, items []wbapi.StockItem) (wbapi.Outcome, error) {
-	iso := &isolation{budget: s.limit}
+	iso := &isolation{budget: s.left, onSpend: func(spent int) { s.left -= spent }}
 	out, err := s.send(ctx, warehouse, items, iso)
 	if err != nil || len(iso.deferred) == 0 {
 		return out, err
@@ -76,6 +83,7 @@ func (s *WBSender) send(ctx context.Context, warehouse int64, items []wbapi.Stoc
 // поэтому один плохой товар стоит около log2(размера) запросов, а не двух на уровень.
 func (s *WBSender) isolate(ctx context.Context, warehouse int64, items []wbapi.StockItem, iso *isolation) (wbapi.Outcome, error) {
 	iso.budget--
+	iso.onSpend(1)
 	middle := len(items) / 2
 
 	first, err := s.send(ctx, warehouse, items[:middle], iso)

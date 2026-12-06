@@ -51,7 +51,8 @@ func Parse(path string, opts Options) (*Snapshot, error) {
 		snap.addProblem(0, LevelWarn, "файл не является UTF-8, прочитан как Windows-1251")
 	}
 
-	delim, delimName := detectDelimiter(firstNonEmptyLine(text))
+	text = normalizeNewlines(text)
+	delim, delimName := detectDelimiter(text)
 	snap.Delimiter = delimName
 
 	if err := snap.parseRows(text, delim, opts); err != nil {
@@ -76,7 +77,7 @@ func Parse(path string, opts Options) (*Snapshot, error) {
 }
 
 func (s *Snapshot) parseRows(text string, delim rune, opts Options) error {
-	acc := newAccumulator()
+	acc := newAccumulator(opts.MaxAmount)
 	barcodeIdx, amountIdx := 0, 1
 	headerChecked := false
 	extraWarned := 0
@@ -269,6 +270,26 @@ var unknownAmounts = map[string]bool{
 
 // приводит остаток к неотрицательному целому. bad=true означает, что строка считается
 // некорректной для оценки достоверности файла, даже если значение всё равно принято как 0.
+// strconv.ParseFloat принимает 1_0 и 0x1p3: для остатка это мусор, а не число.
+func plainNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	digits, dots := 0, 0
+	for i, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r == '-' && i == 0:
+		case r == '.':
+			dots++
+		default:
+			return false
+		}
+	}
+	return digits > 0 && dots <= 1
+}
+
 func parseAmount(raw string, maxAmount int) amountResult {
 	s := strings.Trim(stripSpaces(raw), "\"'")
 	if s == "" {
@@ -281,6 +302,9 @@ func parseAmount(raw string, maxAmount int) amountResult {
 	num := strings.TrimPrefix(s, "+")
 	if strings.Contains(num, ",") && !strings.Contains(num, ".") {
 		num = strings.ReplaceAll(num, ",", ".")
+	}
+	if !plainNumber(num) {
+		return amountResult{value: 0, problem: fmt.Sprintf("некорректный остаток %q", raw), bad: true, zeroed: true}
 	}
 
 	f, err := strconv.ParseFloat(num, 64)
@@ -309,10 +333,11 @@ type duplicateEntry struct {
 type accumulator struct {
 	order     []string
 	byBarcode map[string]*duplicateEntry
+	maxAmount int
 }
 
-func newAccumulator() *accumulator {
-	return &accumulator{byBarcode: map[string]*duplicateEntry{}}
+func newAccumulator(maxAmount int) *accumulator {
+	return &accumulator{byBarcode: map[string]*duplicateEntry{}, maxAmount: maxAmount}
 }
 
 func (a *accumulator) add(barcode string, amount, line int) {
@@ -326,7 +351,7 @@ func (a *accumulator) add(barcode string, amount, line int) {
 		return
 	}
 	entry.last = amount
-	entry.sum += amount
+	entry.sum = min(entry.sum+amount, a.maxAmount)
 	entry.min = min(entry.min, amount)
 	entry.max = max(entry.max, amount)
 	entry.lines = append(entry.lines, line)

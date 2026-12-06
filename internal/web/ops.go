@@ -87,6 +87,16 @@ func (o *Ops) Start(kind, title string, work Work) (Op, error) {
 
 func (o *Ops) run(op *Op, started time.Time, work Work) {
 	defer o.running.Store(false)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			o.log.Error("operation panicked", "id", op.ID, "kind", op.Kind, "panic", recovered)
+			o.mu.Lock()
+			op.State = OpError
+			op.Message = "операция прервана из-за внутренней ошибки"
+			op.FinishedAt = formatMSK(time.Now())
+			o.mu.Unlock()
+		}
+	}()
 
 	message, details, err := work(context.Background())
 	finished := time.Now()

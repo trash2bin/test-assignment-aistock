@@ -4,6 +4,7 @@ package delivery
 
 import (
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -29,8 +30,10 @@ type Item struct {
 	seq       int64
 }
 
-// трогает только воркер прохода, поэтому мьютекса нет.
+// очередь трогает воркер прохода, но длину читает веб-горутина для статуса:
+// поэтому методы под мьютексом, а Pop отдаёт позиции уже без блокировки.
 type Queue struct {
+	mu    sync.Mutex
 	items []*Item
 	index map[int64]*Item
 	seq   int64
@@ -44,6 +47,9 @@ func NewQueue(aging time.Duration) *Queue {
 // обновляет существующую задачу вместо второй копии: один chrtId — одна отправка.
 // Новый остаток сбрасывает историю повторов, тот же остаток её сохраняет.
 func (q *Queue) Push(item Item) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
 	if item.Enqueued.IsZero() {
 		item.Enqueued = time.Now()
 	}
@@ -65,11 +71,18 @@ func (q *Queue) Push(item Item) {
 	q.index[item.ChrtID] = &stored
 }
 
-func (q *Queue) Len() int { return len(q.items) }
+func (q *Queue) Len() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items)
+}
 
 // забирает не больше limit готовых задач в порядке приоритета.
 // Задачи в паузе остаются в очереди и не задерживают остальные.
 func (q *Queue) Pop(now time.Time, limit int) []*Item {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
 	if limit <= 0 || len(q.items) == 0 {
 		return nil
 	}
@@ -103,6 +116,14 @@ func (q *Queue) Pop(now time.Time, limit int) []*Item {
 	if len(ready) > limit {
 		ready = ready[:limit]
 	}
+	// батч не смешивает приоритеты: отчёт и повторы считаются по классу, а не по первой позиции
+	first := ready[0].class
+	for i, cand := range ready {
+		if cand.class != first {
+			ready = ready[:i]
+			break
+		}
+	}
 
 	taken := make(map[int]struct{}, len(ready))
 	out := make([]*Item, 0, len(ready))
@@ -125,6 +146,9 @@ func (q *Queue) Pop(now time.Time, limit int) []*Item {
 
 // сообщает, сколько ждать до ближайшей задачи в паузе.
 func (q *Queue) NextWait(now time.Time) (time.Duration, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
 	var wait time.Duration
 	found := false
 	for _, item := range q.items {

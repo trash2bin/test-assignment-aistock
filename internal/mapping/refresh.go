@@ -65,6 +65,22 @@ func (r *Refresher) Refresh(ctx context.Context) (*Catalog, error) {
 	return r.Get(ctx)
 }
 
+// RefreshForUnmapped обновляет каталог ради баркода, которого в кэше не было.
+// Если каталог уже скачан после since, второй запрос ничего не даст: баркод не появится.
+func (r *Refresher) RefreshForUnmapped(ctx context.Context, since time.Time) (*Catalog, error) {
+	if r.FetchedSince(since) {
+		return r.Get(ctx)
+	}
+	return r.Refresh(ctx)
+}
+
+// FetchedSince сообщает, скачивался ли каталог после указанного момента.
+func (r *Refresher) FetchedSince(since time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.fetched.IsZero() && r.fetched.After(since)
+}
+
 // отдаёт каталог, при необходимости обновляя его. Параллельные вызовы ждут один запрос.
 // При ошибке и живом кэше возвращается кэш: без chrtId сервис не отправит ничего.
 func (r *Refresher) Get(ctx context.Context) (*Catalog, error) {
@@ -102,13 +118,14 @@ func (r *Refresher) Get(ctx context.Context) (*Catalog, error) {
 		r.fetched = time.Now()
 	}
 	current := r.catalog
+	cachedAt := r.fetched
 	r.mu.Unlock()
 	close(done)
 
 	if err != nil {
 		if current != nil {
 			r.cfg.Log.Warn("catalog refresh failed, using cache",
-				"error", err, "cached_at", r.fetched, "sizes", len(current.ByChrtID))
+				"error", err, "cached_at", cachedAt, "sizes", len(current.ByChrtID))
 			return current, nil
 		}
 		r.cfg.Log.Error("catalog unavailable and no cache", "error", err)

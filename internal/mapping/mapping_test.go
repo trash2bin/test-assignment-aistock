@@ -200,3 +200,39 @@ func TestCatalogKeepsBarcodeOnSize(t *testing.T) {
 		t.Fatalf("both barcodes must be indexed, got %d", len(catalog.ByBarcode))
 	}
 }
+
+func TestMapNoConflictWhenAmountsAgree(t *testing.T) {
+	catalog := FromItems(nil, time.Time{})
+	catalog.Add(sampleCards())
+
+	result := Map([]ingest.Position{
+		{Barcode: "2000000000001", Amount: 7},
+		{Barcode: "2000000000018", Amount: 7},
+	}, catalog, ingest.DupMin)
+
+	if len(result.Conflicts) != 0 {
+		t.Fatalf("одинаковые остатки у баркодов одного размера — не конфликт: %+v", result.Conflicts)
+	}
+	if result.Desired[100] != 7 {
+		t.Fatalf("остаток размера 100 = %d", result.Desired[100])
+	}
+}
+
+func TestCatalogBarcodeIsStableAcrossRoundTrip(t *testing.T) {
+	fetched := NewCatalog()
+	// порядок SKU в ответе API не гарантирован: баркод не должен зависеть от него
+	fetched.Add([]wbapi.Card{{
+		NmID: 9,
+		Sizes: []wbapi.CardSize{{
+			ChrtID: 100,
+			SKUs:   []string{"2000000000018", "2000000000001"},
+		}},
+	}})
+
+	restored := FromItems(fetched.Items(), time.Now())
+	got := restored.ByChrtID[100].Barcode
+	want := fetched.ByChrtID[100].Barcode
+	if got != want {
+		t.Fatalf("баркод размера 100 меняется после перезапуска: %q вместо %q", got, want)
+	}
+}

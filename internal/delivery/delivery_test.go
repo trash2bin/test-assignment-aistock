@@ -40,12 +40,11 @@ func TestQueueOrdersByClass(t *testing.T) {
 	q.Push(Item{ChrtID: 2, Class: ClassChange})
 	q.Push(Item{ChrtID: 3, Class: ClassVerify})
 
-	items := q.Pop(now, 10)
-	got := []int64{items[0].ChrtID, items[1].ChrtID, items[2].ChrtID}
-	want := []int64{2, 3, 1}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("order = %v, want %v", got, want)
+	// батч не смешивает приоритеты: каждая выборка — один класс
+	for i, want := range []int64{2, 3, 1} {
+		items := q.Pop(now, 10)
+		if len(items) != 1 || items[0].ChrtID != want {
+			t.Fatalf("выборка %d = %+v, ожидалась позиция %d", i, items, want)
 		}
 	}
 	if q.Len() != 0 {

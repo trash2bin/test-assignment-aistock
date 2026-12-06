@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -221,8 +222,8 @@ func TestPassDryRunDoesNotMarkSent(t *testing.T) {
 	if item, ok := store.Item(101); ok && !item.SentAt.IsZero() {
 		t.Fatalf("dry run must not confirm anything: %+v", item)
 	}
-	if sender.calls() != 1 {
-		t.Fatalf("dry run still counts the batch: calls = %d", sender.calls())
+	if sender.calls() != 0 {
+		t.Fatalf("dry run must not reach the real sender: calls = %d", sender.calls())
 	}
 
 	again := runner.Pass(context.Background(), "dry again")
@@ -355,13 +356,13 @@ func TestPassRefreshesCatalogOnNewBarcode(t *testing.T) {
 	runner, sender, _, source := testRunner(t, csvOf(barcodeOf(1)+";5", "2099999999999;1"), Options{})
 
 	runner.Pass(context.Background(), "first")
-	if got := source.count(); got != 2 {
-		t.Fatalf("catalog requests = %d, want 2: start plus one refresh for the unknown barcode", got)
+	if got := source.count(); got != 1 {
+		t.Fatalf("catalog requests = %d, want 1: каталог скачан в этом же проходе, повтор не нужен", got)
 	}
 
 	runner.Pass(context.Background(), "second")
-	if got := source.count(); got != 2 {
-		t.Fatalf("catalog requests = %d, want 2: a permanently unknown barcode must not refresh again", got)
+	if got := source.count(); got != 1 {
+		t.Fatalf("catalog requests = %d, want 1: известный неизвестный баркод не повод перечитывать каталог", got)
 	}
 	if got := sender.sent(); len(got) != 1 || got[0].ChrtID != 101 {
 		t.Fatalf("unmapped barcode must stay out of sending: %+v", got)
@@ -376,8 +377,8 @@ func TestPassRefreshesWhenNewBarcodeAppears(t *testing.T) {
 		t.Fatalf("rewrite csv: %v", err)
 	}
 	runner.Pass(context.Background(), "second")
-	if got := source.count(); got != 3 {
-		t.Fatalf("catalog requests = %d, want 3: a new unknown barcode must trigger a refresh", got)
+	if got := source.count(); got != 2 {
+		t.Fatalf("catalog requests = %d, want 2: каталог перечитывается в следующем проходе", got)
 	}
 }
 
@@ -517,4 +518,218 @@ func (f *flakyVerifier) Stocks(ctx context.Context, warehouse int64, chrtIDs []i
 		return nil, &wbapi.APIError{Status: 429, RetryAfter: time.Millisecond}
 	}
 	return f.stocks, nil
+}
+
+func TestConfirmSwitchesSenderWithoutRestart(t *testing.T) {
+	runner, sender, store, _ := testRunner(t, csvOf(barcodeOf(0)+";7"), Options{DryRun: true})
+
+	runner.Pass(context.Background(), "test")
+	if sender.calls() != 0 {
+		t.Fatal("в dry-run настоящий отправитель вызываться не должен")
+	}
+	if item, ok := store.Item(100); ok && item.Sent != 0 {
+		t.Fatalf("dry-run не должен помечать позицию отправленной: %+v", item)
+	}
+
+	runner.SetDryRun(false)
+	runner.Pass(context.Background(), "test")
+	if sender.calls() == 0 {
+		t.Fatal("после подтверждения проход обязан писать настоящим отправителем")
+	}
+}
+
+func TestFullResyncOnFreshState(t *testing.T) {
+	runner, sender, _, _ := testRunner(t, csvOf(barcodeOf(0)+";7"), Options{FullResync: time.Hour})
+
+	pass := runner.Pass(context.Background(), "test")
+	if !pass.Resync {
+		t.Fatal("первый проход по пустому состоянию — это полная сверка")
+	}
+	if len(sender.sent()) == 0 {
+		t.Fatal("полная сверка обязана отправить позиции")
+	}
+
+	second := runner.Pass(context.Background(), "test")
+	if second.Resync {
+		t.Fatal("повторный проход до истечения интервала не должен быть сверкой")
+	}
+}
+
+func TestStatsDoNotRaceWithPass(t *testing.T) {
+	runner, _, _, _ := testRunner(t, csvOf(barcodeOf(0)+";7", barcodeOf(1)+";3"), Options{})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			runner.Stats()
+		}
+	}()
+	runner.Pass(context.Background(), "test")
+	<-done
+}
+
+func TestAuthFailureRetriesAfterInterval(t *testing.T) {
+	runner, sender, _, _ := testRunner(t, csvOf(barcodeOf(0)+";7"), Options{AuthRetry: 20 * time.Millisecond})
+	sender.setErr(&wbapi.APIError{Status: http.StatusUnauthorized})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	signals := make(chan Signal, 4)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		runner.Run(ctx, signals)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	signals <- SignalStart
+
+	deadline := time.Now().Add(time.Second)
+	for !runner.Stats().AuthFailed && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !runner.Stats().AuthFailed {
+		t.Fatal("401 должен останавливать отправку")
+	}
+
+	sender.setErr(nil)
+	deadline = time.Now().Add(2 * time.Second)
+	for runner.Stats().AuthFailed && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if runner.Stats().AuthFailed {
+		t.Fatal("после auth_retry_interval сервис обязан повторить проверку сам")
+	}
+}
+
+func TestUnreadableFileKeepsStocks(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root читает файл с любыми правами")
+	}
+	runner, sender, store, _ := testRunner(t, csvOf(barcodeOf(0)+";7"), Options{ZeroConfirmations: 1})
+	runner.Pass(context.Background(), "test")
+	if err := os.Chmod(runner.opts.StocksPath, 0); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(runner.opts.StocksPath, 0o644) })
+
+	pass := runner.Pass(context.Background(), "test")
+	if pass.Zeroed != 0 {
+		t.Fatalf("ошибка доступа к файлу не повод обнулять склад: обнулено %d", pass.Zeroed)
+	}
+	if len(sender.sent()) == 0 {
+		t.Fatal("первый проход должен был отправить позиции")
+	}
+	if item, ok := store.Item(100); ok && item.Sent == 0 {
+		t.Fatal("остаток в состоянии не должен меняться из-за ошибки доступа")
+	}
+}
+
+func TestSkipPassBadRowDoesNotZero(t *testing.T) {
+	runner, _, _, _ := testRunner(t, "баркод;остаток\nABC;1\n"+barcodeOf(0)+";7\n", Options{
+		ZeroConfirmations: 1,
+		Ingest: ingest.Options{
+			DuplicatePolicy:      ingest.DupMin,
+			InvalidAmountPolicy:  ingest.AmountZero,
+			InvalidBarcodePolicy: ingest.BarcodeSkipPass,
+			MaxAmount:            100000,
+			MaxBadRatio:          0.05,
+			ReadAttempts:         1,
+		},
+	})
+
+	pass := runner.Pass(context.Background(), "test")
+	if pass.Zeroed != 0 {
+		t.Fatalf("битая строка при политике skip_pass отменяет проход, но не обнуляет склад: %d", pass.Zeroed)
+	}
+}
+
+func TestPassCountsRetries(t *testing.T) {
+	runner, sender, _, _ := testRunner(t, csvOf(barcodeOf(0)+";7"), Options{})
+	sender.setErr(errors.New("network is down"))
+
+	pass := runner.Pass(context.Background(), "test")
+	if pass.Failed == 0 || pass.Retries == 0 {
+		t.Fatalf("неудачный батч должен попадать в счётчик повторов: failed %d, retries %d",
+			pass.Failed, pass.Retries)
+	}
+}
+
+func TestVerifyKeepsItemFields(t *testing.T) {
+	runner, sender, store, _ := testRunner(t, csvOf(barcodeOf(0)+";7"), Options{VerifyAfterSend: true})
+	runner.verifier = &fakeVerifier{stocks: map[int64]int{100: 0}}
+	store.PutItem(state.Item{
+		ChrtID: 100, Barcode: barcodeOf(0), VendorCode: "ART-1", NmID: 42,
+	})
+
+	runner.Pass(context.Background(), "test")
+	if len(sender.sent()) == 0 {
+		t.Fatal("позиция должна была уйти")
+	}
+	item, ok := store.Item(100)
+	if !ok {
+		t.Fatal("позиция потерялась")
+	}
+	if item.VendorCode != "ART-1" || item.NmID != 42 {
+		t.Fatalf("сверка затёрла поля позиции: %+v", item)
+	}
+}
+
+func TestPopKeepsOnePriority(t *testing.T) {
+	queue := NewQueue(0)
+	queue.Push(Item{ChrtID: 1, Class: ClassChange, Amount: 5})
+	queue.Push(Item{ChrtID: 2, Class: ClassChange, Amount: 5})
+	queue.Push(Item{ChrtID: 3, Class: ClassRetry, Amount: 5})
+
+	items := queue.Pop(time.Now(), 1000)
+	if len(items) != 2 {
+		t.Fatalf("батч не должен смешивать приоритеты: взято %d", len(items))
+	}
+}
+
+func TestIsolationBudgetSpansBatches(t *testing.T) {
+	fake := &fakeWB{}
+	sender := testSender(t, fake, 2)
+
+	for i := 0; i < 3; i++ {
+		items := stockItems(1000)
+		items[badChrtID] = wbapi.StockItem{ChrtID: badChrtID, Amount: 3}
+		if _, err := sender.Send(context.Background(), 918681, items); err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	}
+	if fake.requests > 1+3*2*2 {
+		t.Fatalf("бюджет изоляции должен считаться на проход, запросов %d", fake.requests)
+	}
+}
+
+func TestNewSignalInterruptsLongPass(t *testing.T) {
+	rows := make([]string, 0, 60)
+	for i := 0; i < 60; i++ {
+		rows = append(rows, barcodeOf(i)+";4")
+	}
+	runner, sender, _, _ := testRunner(t, csvOf(rows...), Options{SendMode: "per_item", SmallDelta: 0})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	signals := make(chan Signal, 4)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		runner.Run(ctx, signals)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+
+	signals <- SignalStart
+	time.Sleep(50 * time.Millisecond)
+	signals <- SignalFileChanged
+	time.Sleep(50 * time.Millisecond)
+
+	if got := sender.calls(); got >= 60 {
+		t.Fatalf("новый снапшот должен прерывать проход, отправлено батчей %d", got)
+	}
 }

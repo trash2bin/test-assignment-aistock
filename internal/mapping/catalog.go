@@ -63,7 +63,7 @@ func (c *Catalog) Add(cards []wbapi.Card) {
 				byBarcode := entry
 				byBarcode.Barcode = sku
 				c.ByBarcode[sku] = byBarcode
-				if primary == "" {
+				if primary == "" || sku < primary {
 					primary = sku
 				}
 			}

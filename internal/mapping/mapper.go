@@ -58,7 +58,8 @@ func Map(positions []ingest.Position, catalog *Catalog, policy string) Result {
 		chosen := chooseAmount(list, policy)
 		res.Desired[chrtID] = chosen
 
-		if len(list) > 1 {
+		// расхождение фиксируем только когда остатки разные: согласованные баркоды — норма
+		if len(list) > 1 && disagree(list) {
 			conflict := Conflict{ChrtID: chrtID, Chosen: chosen, Policy: policy}
 			for _, item := range list {
 				conflict.Barcodes = append(conflict.Barcodes, item.barcode)
@@ -71,6 +72,15 @@ func Map(positions []ingest.Position, catalog *Catalog, policy string) Result {
 	sort.Strings(res.Unmapped)
 	sort.Slice(res.Conflicts, func(i, j int) bool { return res.Conflicts[i].ChrtID < res.Conflicts[j].ChrtID })
 	return res
+}
+
+func disagree(list []candidate) bool {
+	for _, item := range list[1:] {
+		if item.amount != list[0].amount {
+			return true
+		}
+	}
+	return false
 }
 
 func chooseAmount(list []candidate, policy string) int {

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"stocksync/internal/state"
@@ -64,6 +65,10 @@ func NewServer(addr string, opts Options, store *state.Store, log *slog.Logger, 
 		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 16,
 	}
 	return server, nil
 }
@@ -141,6 +146,10 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "неизвестное действие"})
 		return
 	}
+	if !sameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-origin request is not allowed"})
+		return
+	}
 	if s.actions == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": errNoActions.Error()})
 		return
@@ -159,6 +168,23 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusAccepted, op)
+}
+
+// страница и действия живут на одном адресе, поэтому чужой Origin — это чужая вкладка:
+// без проверки любой сайт мог бы POST-формой включить запись остатков.
+func sameOrigin(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return parsed.Host == r.Host
 }
 
 func writeJSON(w http.ResponseWriter, code int, body any) {

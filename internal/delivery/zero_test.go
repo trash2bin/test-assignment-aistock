@@ -214,8 +214,11 @@ func TestParseErrorsSplitIntoDeferredAndUnreliable(t *testing.T) {
 	if !runner.handleParseError(context.Background(), &pass, ingest.ErrUnreadable) {
 		t.Fatal("нечитаемый файл проход должен заканчивать")
 	}
-	if store.Streak() != 1 {
-		t.Fatalf("нечитаемый файл считается недостоверным: streak = %d", store.Streak())
+	if store.Streak() != 0 {
+		t.Fatalf("ошибка доступа к файлу не делает выгрузку недостоверной: streak = %d", store.Streak())
+	}
+	if len(pass.Warnings) == 0 {
+		t.Fatal("пропущенный проход должен быть виден в предупреждениях")
 	}
 }
 

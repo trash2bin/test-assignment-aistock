@@ -19,6 +19,7 @@ import (
 const (
 	maxAttemptsBeforeDemotion = 5
 	verifyAttempts            = 3
+	defaultAuthRetry          = 5 * time.Minute
 )
 
 type Options struct {
@@ -28,6 +29,7 @@ type Options struct {
 	SmallDelta      int
 	SendMode        string
 	RetryInterval   time.Duration
+	AuthRetry       time.Duration
 	PriorityAging   time.Duration
 	QuotaReserve    float64
 	RPS             float64
@@ -75,7 +77,9 @@ type Runner struct {
 	quota         *Quota
 	knownUnmapped map[string]struct{}
 	authFailed    atomic.Bool
+	interrupted   atomic.Bool
 	passStarted   atomic.Int64
+	retried       atomic.Int64
 	dryRun        atomic.Bool
 
 	// проход один: плановый и ручной не должны идти одновременно
@@ -162,13 +166,27 @@ func withoutTerminal(changes []Change, terminal map[int64]struct{}) []Change {
 	return kept
 }
 
+// ждёт auth_retry_interval; false означает остановку сервиса.
+func (r *Runner) waitAuth(ctx context.Context) bool {
+	delay := r.opts.AuthRetry
+	if delay <= 0 {
+		delay = defaultAuthRetry
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(delay):
+		return true
+	}
+}
+
 func (r *Runner) fullResyncDue() bool {
 	if r.opts.FullResync <= 0 {
 		return false
 	}
 	last := r.store.Snapshot().LastFullResync
 	if last.IsZero() {
-		return false
+		return true
 	}
 	return time.Since(last) >= r.opts.FullResync
 }
@@ -200,17 +218,45 @@ type Stats struct {
 	PassStarted time.Time
 }
 
-// выполняет проходы по сигналам наблюдателя, строго по одному.
+// выполняет проходы по сигналам наблюдателя, строго по одному. Сигнал, пришедший во время
+// прохода, прерывает его между батчами: отправлять устаревший остаток опаснее, чем подождать.
 func (r *Runner) Run(ctx context.Context, signals <-chan Signal) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case signal := <-signals:
-			if r.authFailed.Load() {
-				continue
+			r.interrupted.Store(false)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				r.Pass(ctx, string(signal))
+			}()
+
+			for running := true; running; {
+				select {
+				case <-ctx.Done():
+					<-done
+					return
+				case <-done:
+					running = false
+				case next := <-signals:
+					r.interrupted.Store(true)
+					<-done
+					r.interrupted.Store(false)
+					r.Pass(ctx, string(next))
+					return
+				}
 			}
-			r.Pass(ctx, string(signal))
+
+			// токен могли поправить: пока авторизация сломана, пробуем сами раз в auth_retry_interval
+			for r.authFailed.Load() {
+				if !r.waitAuth(ctx) {
+					return
+				}
+				r.authFailed.Store(false)
+				r.Pass(ctx, string(signal))
+			}
 		}
 	}
 }
@@ -219,13 +265,19 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 	r.passMu.Lock()
 	defer r.passMu.Unlock()
 
+	if resetter, ok := r.sender.(interface{ ResetBudget() }); ok {
+		resetter.ResetBudget()
+	}
+
 	started := time.Now()
 	pass = state.Pass{StartedAt: started.UTC(), Reason: reason, DryRun: r.dryRun.Load()}
 	r.passStarted.Store(started.UnixNano())
+	r.retried.Store(0)
 	defer func() {
 		r.passStarted.Store(0)
 		pass.FinishedAt = time.Now().UTC()
 		pass.DurationMS = time.Since(started).Milliseconds()
+		pass.Retries = int(r.retried.Load())
 		r.recordPass(pass)
 		r.log.Info("pass finished",
 			"reason", pass.Reason, "changed", pass.Changed, "sent", pass.Sent,
@@ -259,7 +311,7 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 
 	result := mapping.Map(snapshot.Positions, catalog, r.opts.DuplicatePolicy)
 	if r.hasNewUnmapped(result.Unmapped) {
-		if fresh, err := r.refresher.Refresh(ctx); err == nil {
+		if fresh, err := r.refresher.RefreshForUnmapped(ctx, started); err == nil {
 			catalog = fresh
 			result = mapping.Map(snapshot.Positions, catalog, r.opts.DuplicatePolicy)
 		}
@@ -299,6 +351,14 @@ func (r *Runner) handleParseError(ctx context.Context, pass *state.Pass, err err
 		return false
 	case errors.Is(err, ingest.ErrFileChanged):
 		pass.Warnings = append(pass.Warnings, "файл изменился во время чтения: проход отложен")
+		return true
+	case errors.Is(err, ingest.ErrBadBarcode):
+		pass.Warnings = append(pass.Warnings, "битая строка при политике skip_pass: проход отменён, остатки не тронуты")
+		r.log.Warn("pass skipped: bad barcode with skip_pass policy", "error", err)
+		return true
+	case errors.Is(err, ingest.ErrUnreadable):
+		pass.Warnings = append(pass.Warnings, "файл не читается: остатки в WB не изменяются")
+		r.log.Warn("pass skipped: export file is unreadable", "error", err)
 		return true
 	default:
 		r.unreliable(ctx, pass, "файл не читается: "+err.Error())
@@ -349,6 +409,11 @@ func (r *Runner) drain(ctx context.Context, pass *state.Pass) {
 		if ctx.Err() != nil {
 			return
 		}
+		// файл изменился во время прохода: не досылаем устаревшие остатки, следующий проход возьмёт свежие
+		if r.interrupted.Load() {
+			pass.Warnings = append(pass.Warnings, "файл изменился во время прохода: остаток прохода отложен")
+			return
+		}
 		items := r.queue.Pop(time.Now(), r.batchLimit())
 		if len(items) == 0 {
 			return
@@ -371,7 +436,14 @@ func (r *Runner) sendBatch(ctx context.Context, items []*Item, pass *state.Pass)
 		batch = append(batch, wbapi.StockItem{ChrtID: item.ChrtID, Amount: item.Amount})
 	}
 
-	outcome, err := r.sender.Send(ctx, r.opts.WarehouseID, batch)
+	sender := r.sender
+	if r.dryRun.Load() {
+		sender = DrySender{}
+	} else {
+		// успешный запрос означает, что токен снова работает
+		r.authFailed.Store(false)
+	}
+	outcome, err := sender.Send(ctx, r.opts.WarehouseID, batch)
 	pass.Requests += max(outcome.Requests, 1)
 	if err != nil {
 		if apiErr, ok := wbapi.AsAPIError(err); ok && apiErr.IsAuth() {
@@ -452,6 +524,7 @@ func (r *Runner) applyOutcome(items []*Item, outcome wbapi.Outcome) {
 }
 
 func (r *Runner) requeue(items []*Item, class Class) {
+	r.retried.Add(int64(len(items)))
 	next := time.Now().Add(r.opts.RetryInterval)
 	for _, item := range items {
 		item.Attempts++
@@ -510,13 +583,14 @@ func (r *Runner) verify(ctx context.Context, items []*Item, pass *state.Pass) {
 		}
 		r.log.Error("stock did not apply",
 			"chrt_id", item.ChrtID, "want", item.Amount, "got", actual, "found", found)
-		r.store.PutItem(state.Item{
-			ChrtID:  item.ChrtID,
-			Barcode: item.Barcode,
-			Desired: item.Amount,
-			Sent:    actual,
-			SentAt:  time.Now().UTC(),
-		})
+		stored, ok := r.store.Item(item.ChrtID)
+		if !ok {
+			stored = state.Item{ChrtID: item.ChrtID, Barcode: item.Barcode}
+		}
+		stored.Desired = item.Amount
+		stored.Sent = actual
+		stored.SentAt = time.Now().UTC()
+		r.store.PutItem(stored)
 		pass.Failed++
 		r.requeue([]*Item{item}, ClassVerify)
 	}

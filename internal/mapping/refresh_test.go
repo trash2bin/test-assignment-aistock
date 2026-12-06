@@ -100,6 +100,22 @@ func TestRefresherRefreshesOnUnknownBarcode(t *testing.T) {
 	}
 }
 
+func TestRefreshForUnmappedSkipsCatalogFetchedInThisPass(t *testing.T) {
+	source := &fakeSource{cards: testCards()}
+	refresher := newTestRefresher(t, source, nil, time.Hour)
+
+	started := time.Now()
+	if _, err := refresher.Get(context.Background()); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if _, err := refresher.RefreshForUnmapped(context.Background(), started); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if source.count() != 1 {
+		t.Fatalf("каталог скачан в этом же проходе, второй запрос лишний: %d", source.count())
+	}
+}
+
 func TestRefresherSingleFlight(t *testing.T) {
 	source := &fakeSource{cards: testCards(), delay: 50 * time.Millisecond}
 	refresher := newTestRefresher(t, source, nil, time.Hour)
@@ -167,5 +183,21 @@ func TestRefresherSavesCatalog(t *testing.T) {
 	}
 	if saved != 2 {
 		t.Fatalf("saved items = %d, want 2", saved)
+	}
+}
+
+func TestRefreshForUnmappedFetchesWhenCatalogIsOlder(t *testing.T) {
+	source := &fakeSource{cards: testCards()}
+	refresher := newTestRefresher(t, source, nil, time.Hour)
+
+	if _, err := refresher.Get(context.Background()); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	// каталог из прошлого прохода: неизвестный баркод — повод перечитать
+	if _, err := refresher.RefreshForUnmapped(context.Background(), time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if source.count() != 2 {
+		t.Fatalf("ожидался повторный запрос каталога, получено %d", source.count())
 	}
 }

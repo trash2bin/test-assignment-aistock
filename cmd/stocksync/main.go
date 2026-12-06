@@ -1,5 +1,5 @@
-// Точка входа сервиса: загрузка конфига, логов и состояния, затем ожидание сигнала остановки.
-// Сам конвейер синхронизации подключается в следующих группах задач.
+// Точка входа сервиса: конфиг, логи, состояние, затем конвейер синхронизации и интерфейс.
+// Флаги -check, -catalog, -check-wb и -once дают разовые запуски без постоянной работы.
 package main
 
 import (
@@ -36,6 +36,7 @@ func run() error {
 		check       = flag.Bool("check", false, "проверить конфигурацию и состояние, затем выйти")
 		catalogDump = flag.Bool("catalog", false, "прочитать каталог WB, сверить с выгрузкой и выйти")
 		checkWB     = flag.Bool("check-wb", false, "проверить доступ к WB без изменения остатков и выйти")
+		once        = flag.Bool("once", false, "выполнить один проход и выйти")
 	)
 	flag.Parse()
 
@@ -105,6 +106,9 @@ func run() error {
 	if *checkWB {
 		return checkWBAPI(ctx, cfg, log, st)
 	}
+	if *once {
+		return runOnce(ctx, cfg, log, st, dryRun)
+	}
 
 	runSync(ctx, cfg, log, st, dryRun)
 
@@ -112,45 +116,17 @@ func run() error {
 	return nil
 }
 
-// senderFor выбирает отправителя: без подтверждения сервис только считает план.
-func senderFor(cfg *config.Config, client *wbapi.Client, log *slog.Logger, dryRun bool) delivery.Sender {
-	if dryRun {
-		return delivery.DrySender{}
-	}
+// отправитель всегда настоящий: режим dry-run выбирается на каждый батч,
+// иначе подтверждение записи не включает отправку до перезапуска.
+func senderFor(cfg *config.Config, client *wbapi.Client, log *slog.Logger) delivery.Sender {
 	return delivery.NewWBSender(client, log, cfg.IsolationBudget)
 }
 
-// поднимает наблюдателя за файлом и воркер проходов. Отправитель пока dry-run:
-// реальная запись появится вместе с политикой повторов.
+// поднимает наблюдателя за файлом и воркер проходов вместе с интерфейсом.
 func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store, dryRun bool) {
 	client := clientFor(cfg, log)
-	cached, cachedAt := st.Catalog()
-	refresher := mapping.NewRefresher(mapping.RefresherConfig{
-		Source: client,
-		TTL:    cfg.CatalogTTL.D(),
-		Log:    log,
-		Save:   st.SetCatalog,
-	}, cached, cachedAt)
-
-	runner := delivery.NewRunner(delivery.Options{
-		StocksPath:        cfg.StocksPath,
-		WarehouseID:       cfg.WarehouseID,
-		BatchSize:         cfg.BatchSize,
-		SmallDelta:        cfg.SmallDelta,
-		SendMode:          cfg.SendMode,
-		RetryInterval:     cfg.RetryInterval.D(),
-		PriorityAging:     cfg.PriorityAging.D(),
-		QuotaReserve:      cfg.QuotaReserve,
-		RPS:               cfg.RPS,
-		DryRun:            dryRun,
-		VerifyAfterSend:   cfg.VerifyAfterSend,
-		FullResync:        cfg.FullResyncInterval.D(),
-		DuplicatePolicy:   cfg.DuplicatePolicy,
-		ZeroScope:         cfg.ZeroScope,
-		ZeroConfirmations: cfg.ZeroConfirmations,
-		StaleAfter:        cfg.StaleAfter.D(),
-		Ingest:            ingestOptions(cfg),
-	}, log, st, refresher, senderFor(cfg, client, log, dryRun), client)
+	refresher := refresherFor(cfg, log, st, client)
+	runner := buildRunner(cfg, log, st, client, refresher, dryRun)
 
 	actions := &web.Actions{
 		Runner:      runner,
@@ -190,6 +166,68 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 	<-ctx.Done()
 }
 
+// один проход и выход: так сервис запускают при сдаче и в разовых проверках.
+func runOnce(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store, dryRun bool) error {
+	client := clientFor(cfg, log)
+	refresher := refresherFor(cfg, log, st, client)
+	runner := buildRunner(cfg, log, st, client, refresher, dryRun)
+
+	pass := runner.Pass(ctx, "ручной запуск")
+	printPass(pass)
+	if pass.Failed > 0 {
+		return fmt.Errorf("проход завершён с ошибками: не отправлено позиций %d", pass.Failed)
+	}
+	return nil
+}
+
+func printPass(pass state.Pass) {
+	fmt.Printf("проход %s, %.1f с\n", pass.Reason, float64(pass.DurationMS)/1000)
+	if pass.DryRun {
+		fmt.Println("режим dry-run: остатки в WB не изменялись")
+	}
+	fmt.Printf("  изменено %d, отправлено %d, ошибок %d, запросов %d\n",
+		pass.Changed, pass.Sent, pass.Failed, pass.Requests)
+	fmt.Printf("  подтверждено чтением %d, обнулено %d\n", pass.Verified, pass.Zeroed)
+	fmt.Printf("  вне каталога %d, конфликтов %d, битых строк %d\n", pass.Unmapped, pass.Conflicts, pass.BadRows)
+	for _, warning := range pass.Warnings {
+		fmt.Println("  замечание:", warning)
+	}
+}
+
+func refresherFor(cfg *config.Config, log *slog.Logger, st *state.Store, client *wbapi.Client) *mapping.Refresher {
+	cached, cachedAt := st.Catalog()
+	return mapping.NewRefresher(mapping.RefresherConfig{
+		Source: client,
+		TTL:    cfg.CatalogTTL.D(),
+		Log:    log,
+		Save:   st.SetCatalog,
+	}, cached, cachedAt)
+}
+
+func buildRunner(cfg *config.Config, log *slog.Logger, st *state.Store,
+	client *wbapi.Client, refresher *mapping.Refresher, dryRun bool) *delivery.Runner {
+	return delivery.NewRunner(delivery.Options{
+		StocksPath:        cfg.StocksPath,
+		WarehouseID:       cfg.WarehouseID,
+		BatchSize:         cfg.BatchSize,
+		SmallDelta:        cfg.SmallDelta,
+		SendMode:          cfg.SendMode,
+		RetryInterval:     cfg.RetryInterval.D(),
+		AuthRetry:         cfg.AuthRetryInterval.D(),
+		PriorityAging:     cfg.PriorityAging.D(),
+		QuotaReserve:      cfg.QuotaReserve,
+		RPS:               cfg.RPS,
+		DryRun:            dryRun,
+		VerifyAfterSend:   cfg.VerifyAfterSend,
+		FullResync:        cfg.FullResyncInterval.D(),
+		DuplicatePolicy:   cfg.DuplicatePolicy,
+		ZeroScope:         cfg.ZeroScope,
+		ZeroConfirmations: cfg.ZeroConfirmations,
+		StaleAfter:        cfg.StaleAfter.D(),
+		Ingest:            ingestOptions(cfg),
+	}, log, st, refresher, senderFor(cfg, client, log), client)
+}
+
 func webOptions(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store,
 	runner *delivery.Runner, client *wbapi.Client, dryRun bool) web.Options {
 	return web.Options{
@@ -202,6 +240,7 @@ func webOptions(ctx context.Context, cfg *config.Config, log *slog.Logger, st *s
 		ZeroScope:     cfg.ZeroScope,
 		StocksPath:    cfg.StocksPath,
 		Interval:      cfg.Interval.D(),
+		StuckAfter:    stuckAfter(cfg, st),
 		Runtime: web.Runtime{
 			QueueDepth:  func() int { return runner.Stats().QueueDepth },
 			AuthFailed:  func() bool { return runner.Stats().AuthFailed },
@@ -225,6 +264,17 @@ func warehouseName(ctx context.Context, client *wbapi.Client, cfg *config.Config
 		}
 	}
 	return ""
+}
+
+// проход в режиме per_item идёт по секунде на позицию: порог «завис» должен это учитывать,
+// иначе нормальный проход на 3000 позиций выглядит как зависший.
+func stuckAfter(cfg *config.Config, st *state.Store) time.Duration {
+	positions := 0
+	if catalog, _ := st.Catalog(); len(catalog) > 0 {
+		positions = len(catalog)
+	}
+	expected := time.Duration(float64(positions)/cfg.RPS*float64(time.Second)) + 2*cfg.Interval.D()
+	return max(2*expected, 2*cfg.Interval.D())
 }
 
 func clientFor(cfg *config.Config, log *slog.Logger) *wbapi.Client {

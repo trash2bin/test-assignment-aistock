@@ -12,6 +12,7 @@ import (
 func TestDefaultsAreValid(t *testing.T) {
 	cfg := Defaults()
 	cfg.Token = "test-token-value"
+	cfg.WarehouseID = 918681
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("дефолтный конфиг должен быть валиден: %v", err)
 	}
@@ -19,6 +20,7 @@ func TestDefaultsAreValid(t *testing.T) {
 
 func TestValidateCollectsAllProblems(t *testing.T) {
 	cfg := Defaults()
+	cfg.WarehouseID = 918681
 	cfg.Token = ""
 	cfg.WarehouseID = 0
 	cfg.RPS = 50
@@ -88,6 +90,7 @@ func TestEnvOverridesFile(t *testing.T) {
 	}
 
 	t.Setenv("WB_TOKEN", "from-env")
+	t.Setenv("WB_WAREHOUSE_ID", "918681")
 	t.Setenv("SYNC_INTERVAL", "5s")
 	t.Setenv("VERIFY_AFTER_SEND", "false")
 
@@ -184,6 +187,7 @@ func TestZeroConfirmationsValidation(t *testing.T) {
 	for value, ok := range cases {
 		cfg := Defaults()
 		cfg.Token = "test-token"
+		cfg.WarehouseID = 918681
 		cfg.ZeroConfirmations = value
 		err := cfg.Validate()
 		if ok && err != nil {
