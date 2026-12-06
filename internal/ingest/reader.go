@@ -1,0 +1,112 @@
+// Чтение файла выгрузки: устойчивое к правкам во время чтения, с автоопределением кодировки и разделителя.
+package ingest
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/transform"
+)
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// выгрузку перезаписывали прямо во время чтения: это повод повторить быстро,
+// а не считать файл сломанным навсегда.
+var ErrFileChanged = errors.New("export file changed while reading")
+
+type rawFile struct {
+	data    []byte
+	modTime time.Time
+	size    int64
+	hash    string
+}
+
+// читает файл и сверяет размер с mtime до и после чтения.
+// Если выгрузка пишется прямо сейчас, делается ещё одна попытка: половина файла хуже, чем ничего.
+func readStable(path string, attempts int) (*rawFile, error) {
+	if attempts < 1 {
+		attempts = 1
+	}
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		before, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if stableRead(before, after, len(data)) {
+			sum := sha256.Sum256(data)
+			return &rawFile{
+				data:    data,
+				modTime: after.ModTime(),
+				size:    after.Size(),
+				hash:    hex.EncodeToString(sum[:]),
+			}, nil
+		}
+		lastErr = ErrFileChanged
+	}
+	return nil, lastErr
+}
+
+// считает чтение достоверным, если размер и mtime не изменились, а прочитано ровно столько,
+// сколько лежит на диске. Иначе выгрузку писали прямо во время чтения.
+func stableRead(before, after os.FileInfo, dataLen int) bool {
+	return before.ModTime().Equal(after.ModTime()) &&
+		before.Size() == after.Size() &&
+		int64(dataLen) == after.Size()
+}
+
+// убирает BOM и, если байты не являются валидным UTF-8, читает файл как Windows-1251.
+func decode(data []byte) (string, string) {
+	if bytes.HasPrefix(data, utf8BOM) {
+		return string(data[len(utf8BOM):]), encodingUTF8
+	}
+	if utf8.Valid(data) {
+		return string(data), encodingUTF8
+	}
+	out, _, err := transform.Bytes(charmap.Windows1251.NewDecoder(), data)
+	if err != nil {
+		return string(data), encodingUTF8
+	}
+	return string(out), encodingCP1251
+}
+
+// выбирает разделитель по первой строке. При равенстве побеждает `;`:
+// это формат выгрузки, а запятая чаще встречается внутри значений.
+func detectDelimiter(line string) (rune, string) {
+	semi := strings.Count(line, ";")
+	comma := strings.Count(line, ",")
+	tab := strings.Count(line, "\t")
+
+	best, count := ';', semi
+	if comma > count {
+		best, count = ',', comma
+	}
+	if tab > count {
+		best = '\t'
+	}
+	return best, string(best)
+}
+
+func firstNonEmptyLine(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if line = strings.TrimRight(line, "\r"); strings.TrimSpace(line) != "" {
+			return line
+		}
+	}
+	return ""
+}

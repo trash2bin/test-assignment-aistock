@@ -162,17 +162,17 @@ func (s *Store) Save() error {
 func (s *Store) saveLocked() error {
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("каталог состояния %s: %w", dir, err)
+		return fmt.Errorf("state directory %s: %w", dir, err)
 	}
 
 	data, err := json.Marshal(s.cur)
 	if err != nil {
-		return fmt.Errorf("сериализация состояния: %w", err)
+		return fmt.Errorf("marshal state: %w", err)
 	}
 
 	tmp, err := os.CreateTemp(dir, ".state-*.tmp")
 	if err != nil {
-		return fmt.Errorf("временный файл состояния: %w", err)
+		return fmt.Errorf("create temp state file: %w", err)
 	}
 	tmpName := tmp.Name()
 	defer func() {
@@ -181,22 +181,22 @@ func (s *Store) saveLocked() error {
 	}()
 
 	if _, err := tmp.Write(data); err != nil {
-		return fmt.Errorf("запись состояния: %w", err)
+		return fmt.Errorf("write state: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("fsync состояния: %w", err)
+		return fmt.Errorf("fsync state: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("закрытие временного файла: %w", err)
+		return fmt.Errorf("close temp state file: %w", err)
 	}
 
 	if _, err := os.Stat(s.path); err == nil {
 		if err := os.Rename(s.path, s.path+".bak"); err != nil {
-			return fmt.Errorf("резервная копия состояния: %w", err)
+			return fmt.Errorf("backup state: %w", err)
 		}
 	}
 	if err := os.Rename(tmpName, s.path); err != nil {
-		return fmt.Errorf("подмена состояния: %w", err)
+		return fmt.Errorf("replace state: %w", err)
 	}
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()

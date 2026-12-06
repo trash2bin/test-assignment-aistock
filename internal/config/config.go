@@ -38,8 +38,8 @@ const (
 	AmountZero = "zero"
 	AmountSkip = "skip_row"
 
-	BarcodeSkip = "skip_row"
-	BarcodeZero = "zero"
+	BarcodeSkip     = "skip_row"
+	BarcodeSkipPass = "skip_pass"
 )
 
 // Duration — time.Duration, который в config.json читается как "60s", а не как число наносекунд.
@@ -393,10 +393,10 @@ func (c *Config) Validate() error {
 	p = appendEnum(p, "ZERO_SCOPE", c.ZeroScope, ZeroCatalog, ZeroLastKnown, ZeroWarehouse)
 	p = appendEnum(p, "DUPLICATE_POLICY", c.DuplicatePolicy, DupMin, DupLast, DupMax, DupSum)
 	p = appendEnum(p, "INVALID_AMOUNT_POLICY", c.InvalidAmountPolicy, AmountZero, AmountSkip)
-	p = appendEnum(p, "INVALID_BARCODE_POLICY", c.InvalidBarcodePolicy, BarcodeSkip, BarcodeZero)
+	p = appendEnum(p, "INVALID_BARCODE_POLICY", c.InvalidBarcodePolicy, BarcodeSkip, BarcodeSkipPass)
 
-	if c.MaxBadRatio < 0 || c.MaxBadRatio > 1 {
-		p = append(p, "MAX_BAD_RATIO должен быть в диапазоне [0, 1]")
+	if c.MaxBadRatio <= 0 || c.MaxBadRatio > 1 {
+		p = append(p, "MAX_BAD_RATIO должен быть в диапазоне (0, 1]")
 	}
 	if c.MaxAmount <= 0 {
 		p = append(p, "MAX_AMOUNT должен быть положительным")

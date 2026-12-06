@@ -66,14 +66,14 @@ func run() error {
 
 	if freshState {
 		if err := st.Save(); err != nil {
-			log.Error("не удалось создать файл состояния", "path", cfg.StatePath, "error", err)
+			log.Error("failed to create state file", "path", cfg.StatePath, "error", err)
 		} else {
-			log.Info("создан файл состояния", "path", cfg.StatePath)
+			log.Info("state file created", "path", cfg.StatePath)
 		}
 	}
 
 	dryRun := cfg.EffectiveDryRun(st.Confirmed())
-	log.Info("сервис запущен",
+	log.Info("service started",
 		"warehouse_id", cfg.WarehouseID,
 		"dry_run", dryRun,
 		"write_mode", writeMode(dryRun),
@@ -83,15 +83,15 @@ func run() error {
 		"send_mode", cfg.SendMode,
 	)
 	if dryRun {
-		log.Warn("запись остатков отключена: первый запуск не подтверждён или включён DRY_RUN")
+		log.Warn("stock writes disabled: first run is not confirmed or DRY_RUN is on")
 	}
-	log.Debug("действующая конфигурация", "config", cfg.Redacted())
+	log.Debug("effective config", "config", cfg.Redacted())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	<-ctx.Done()
-	log.Info("получен сигнал остановки, завершаемся")
+	log.Info("shutdown signal received")
 	return nil
 }
 
@@ -102,7 +102,7 @@ func writeMode(dryRun bool) string {
 	return "запись в WB включена"
 }
 
-// printCheck печатает действующие настройки без секрета: это первый шаг диагностики перед запуском.
+// печатает действующие настройки без секрета: это первый шаг диагностики перед запуском.
 func printCheck(cfg *config.Config, confirmed bool) error {
 	redacted, err := json.MarshalIndent(cfg.Redacted(), "", "  ")
 	if err != nil {

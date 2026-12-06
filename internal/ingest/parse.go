@@ -1,0 +1,363 @@
+// Разбор строк выгрузки: баркод, остаток, дубликаты, отчёт о проблемах и оценка достоверности файла.
+package ingest
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+)
+
+const extraColumnWarnings = 5
+
+// читает выгрузку и возвращает снапшот. Отсутствующий, пустой или недостоверный файл даёт
+// снапшот с Empty=true (доставка обнуляет остатки), а ошибка ввода-вывода — ErrUnreadable (проход пропускается).
+func Parse(path string, opts Options) (*Snapshot, error) {
+	opts = opts.withDefaults()
+
+	rf, err := readStable(path, opts.ReadAttempts)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return newEmpty(path, "файл выгрузки отсутствует"), nil
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", ErrUnreadable, err)
+	}
+
+	snap := &Snapshot{
+		Source:    path,
+		ReadAt:    time.Now().UTC(),
+		ModTime:   rf.modTime,
+		Size:      rf.size,
+		Hash:      rf.hash,
+		Reliable:  true,
+		Positions: []Position{},
+		Problems:  []Problem{},
+	}
+
+	if rf.size == 0 {
+		snap.Empty = true
+		snap.EmptyReason = "файл выгрузки пуст"
+		snap.addProblem(0, LevelWarn, snap.EmptyReason)
+		return snap, nil
+	}
+
+	text, enc := decode(rf.data)
+	snap.Encoding = enc
+	if enc == encodingCP1251 {
+		snap.addProblem(0, LevelWarn, "файл не является UTF-8, прочитан как Windows-1251")
+	}
+
+	delim, delimName := detectDelimiter(firstNonEmptyLine(text))
+	snap.Delimiter = delimName
+
+	if err := snap.parseRows(text, delim, opts); err != nil {
+		return nil, err
+	}
+
+	if snap.Rows == 0 {
+		snap.Empty = true
+		snap.EmptyReason = "в выгрузке нет ни одной строки данных"
+		snap.addProblem(0, LevelWarn, snap.EmptyReason)
+		return snap, nil
+	}
+
+	snap.BadRatio = ratio(snap.BadRows, snap.Rows)
+	if snap.BadRatio > opts.MaxBadRatio {
+		snap.Reliable = false
+		snap.Empty = true
+		snap.EmptyReason = fmt.Sprintf("некорректных строк %s при пороге %s", percent(snap.BadRatio), percent(opts.MaxBadRatio))
+		snap.addProblem(0, LevelError, snap.EmptyReason+": остатки будут обнулены")
+	}
+	return snap, nil
+}
+
+func (s *Snapshot) parseRows(text string, delim rune, opts Options) error {
+	acc := newAccumulator()
+	barcodeIdx, amountIdx := 0, 1
+	headerChecked := false
+	extraWarned := 0
+
+	for i, rawLine := range strings.Split(text, "\n") {
+		line := i + 1
+		rawLine = strings.TrimRight(rawLine, "\r")
+		if strings.TrimSpace(rawLine) == "" {
+			continue
+		}
+
+		rec := splitRecord(rawLine, delim)
+
+		if !headerChecked {
+			headerChecked = true
+			barcodeIdx, amountIdx = resolveColumns(rec)
+			if !looksLikeBarcode(fieldAt(rec, 0)) {
+				continue
+			}
+		}
+
+		if allBlank(rec) {
+			continue
+		}
+		s.Rows++
+
+		var barcode string
+		ok := false
+		if barcodeIdx < len(rec) {
+			barcode, ok = normalizeBarcode(rec[barcodeIdx])
+		}
+		if !ok {
+			if opts.InvalidBarcodePolicy == BarcodeSkipPass {
+				return fmt.Errorf("%w: line %d", ErrBadBarcode, line)
+			}
+			s.BadRows++
+			s.addRowProblem(line, LevelWarn, "некорректный баркод", rawLine)
+			continue
+		}
+
+		if amountIdx >= len(rec) {
+			s.BadRows++
+			s.addRowProblem(line, LevelWarn, "нет колонки с остатком", rawLine)
+			continue
+		}
+
+		if len(rec) > barcodeIdx+1 && len(rec) > amountIdx+1 && extraWarned < extraColumnWarnings {
+			extraWarned++
+			s.addRowProblem(line, LevelWarn, "лишние колонки проигнорированы", rawLine)
+		}
+
+		res := parseAmount(rec[amountIdx], opts.MaxAmount)
+		switch {
+		case res.bad && opts.InvalidAmountPolicy == AmountSkip:
+			s.BadRows++
+			s.addRowProblem(line, LevelWarn, res.problem+", строка пропущена", rawLine)
+			continue
+		case res.bad:
+			s.BadRows++
+			msg := res.problem
+			if res.zeroed {
+				msg += ", остаток считается 0"
+			}
+			s.addRowProblem(line, LevelWarn, msg, rawLine)
+		case res.problem != "":
+			s.addRowProblem(line, LevelWarn, res.problem, rawLine)
+		}
+
+		acc.add(barcode, res.value, line)
+	}
+
+	s.resolveDuplicates(acc, opts)
+	return nil
+}
+
+// режет строку по разделителю, учитывая двойные кавычки: в выгрузках из Excel
+// поля бывают в кавычках и с пробелами вокруг. Кавычки снимаются, удвоенная кавычка даёт одну.
+func splitRecord(line string, delim rune) []string {
+	var (
+		fields []string
+		cur    strings.Builder
+		inQ    bool
+	)
+	runes := []rune(line)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch {
+		case r == '"':
+			if inQ && i+1 < len(runes) && runes[i+1] == '"' {
+				cur.WriteRune('"')
+				i++
+				continue
+			}
+			inQ = !inQ
+		case r == delim && !inQ:
+			fields = append(fields, strings.TrimSpace(cur.String()))
+			cur.Reset()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	fields = append(fields, strings.TrimSpace(cur.String()))
+	return fields
+}
+
+func fieldAt(rec []string, idx int) string {
+	if idx < 0 || idx >= len(rec) {
+		return ""
+	}
+	return rec[idx]
+}
+
+// находит колонки по заголовку; без узнаваемых названий берёт первые две.
+func resolveColumns(header []string) (barcodeIdx, amountIdx int) {
+	barcodeIdx, amountIdx = -1, -1
+	for i, field := range header {
+		name := strings.ToLower(strings.TrimSpace(field))
+		switch {
+		case barcodeIdx < 0 && containsAny(name, "баркод", "barcode", "штрих", "sku"):
+			barcodeIdx = i
+		case amountIdx < 0 && containsAny(name, "остат", "количест", "кол-во", "колво", "amount", "qty", "stock", "шт"):
+			amountIdx = i
+		}
+	}
+	if barcodeIdx < 0 {
+		barcodeIdx = 0
+	}
+	if amountIdx < 0 || amountIdx == barcodeIdx {
+		amountIdx = barcodeIdx + 1
+	}
+	return barcodeIdx, amountIdx
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// оставляет только цифры нужной длины, сохраняя ведущие нули.
+func normalizeBarcode(raw string) (string, bool) {
+	s := stripSpaces(strings.Trim(strings.TrimSpace(raw), "\"'"))
+	if len(s) < 8 || len(s) > 14 {
+		return "", false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+func looksLikeBarcode(raw string) bool {
+	_, ok := normalizeBarcode(raw)
+	return ok
+}
+
+func stripSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || r == '\u00a0' {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func allBlank(rec []string) bool {
+	for _, f := range rec {
+		if strings.TrimSpace(f) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+type amountResult struct {
+	value   int
+	problem string
+	bad     bool
+	zeroed  bool
+}
+
+var unknownAmounts = map[string]bool{
+	"н/д": true, "n/a": true, "na": true, "-": true, "—": true, "–": true, "нет": true, "null": true,
+}
+
+// приводит остаток к неотрицательному целому. bad=true означает, что строка считается
+// некорректной для оценки достоверности файла, даже если значение всё равно принято как 0.
+func parseAmount(raw string, maxAmount int) amountResult {
+	s := strings.Trim(stripSpaces(raw), "\"'")
+	if s == "" {
+		return amountResult{value: 0, problem: "пустой остаток", bad: true, zeroed: true}
+	}
+	if unknownAmounts[strings.ToLower(s)] {
+		return amountResult{value: 0, problem: fmt.Sprintf("неизвестный остаток %q", raw), bad: true, zeroed: true}
+	}
+
+	num := strings.TrimPrefix(s, "+")
+	if strings.Contains(num, ",") && !strings.Contains(num, ".") {
+		num = strings.ReplaceAll(num, ",", ".")
+	}
+
+	f, err := strconv.ParseFloat(num, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return amountResult{value: 0, problem: fmt.Sprintf("некорректный остаток %q", raw), bad: true, zeroed: true}
+	}
+	if f < 0 {
+		return amountResult{value: 0, problem: fmt.Sprintf("отрицательный остаток %q", raw), bad: true, zeroed: true}
+	}
+	if f > float64(maxAmount) {
+		return amountResult{value: maxAmount, problem: fmt.Sprintf("остаток %q обрезан до %d", raw, maxAmount)}
+	}
+
+	v := int(math.Trunc(f))
+	if f != float64(v) {
+		return amountResult{value: v, problem: fmt.Sprintf("дробный остаток %q усечён до %d", raw, v), bad: true}
+	}
+	return amountResult{value: v}
+}
+
+type duplicateEntry struct {
+	first, last, min, max, sum int
+	lines                      []int
+}
+
+type accumulator struct {
+	order     []string
+	byBarcode map[string]*duplicateEntry
+}
+
+func newAccumulator() *accumulator {
+	return &accumulator{byBarcode: map[string]*duplicateEntry{}}
+}
+
+func (a *accumulator) add(barcode string, amount, line int) {
+	entry, ok := a.byBarcode[barcode]
+	if !ok {
+		a.byBarcode[barcode] = &duplicateEntry{
+			first: amount, last: amount, min: amount, max: amount, sum: amount,
+			lines: []int{line},
+		}
+		a.order = append(a.order, barcode)
+		return
+	}
+	entry.last = amount
+	entry.sum += amount
+	entry.min = min(entry.min, amount)
+	entry.max = max(entry.max, amount)
+	entry.lines = append(entry.lines, line)
+}
+
+// сводит повторяющиеся баркоды одной политикой и фиксирует каждый случай в отчёте.
+func (s *Snapshot) resolveDuplicates(a *accumulator, opts Options) {
+	for _, barcode := range a.order {
+		entry := a.byBarcode[barcode]
+		amount := entry.min
+		if len(entry.lines) > 1 {
+			switch opts.DuplicatePolicy {
+			case DupLast:
+				amount = entry.last
+			case DupMax:
+				amount = entry.max
+			case DupSum:
+				amount = entry.sum
+			}
+			s.addProblem(entry.lines[0], LevelWarn, fmt.Sprintf(
+				"дубликат баркода %s: строки %s, политика %s даёт остаток %d",
+				barcode, lineList(entry.lines), opts.DuplicatePolicy, amount))
+		}
+		s.Positions = append(s.Positions, Position{Barcode: barcode, Amount: amount, Line: entry.lines[0]})
+	}
+}
+
+func lineList(lines []int) string {
+	parts := make([]string, len(lines))
+	for i, l := range lines {
+		parts[i] = strconv.Itoa(l)
+	}
+	return strings.Join(parts, ", ")
+}
