@@ -1,0 +1,17 @@
+{{define "actions"}}
+{{if .CanAct}}
+<section class="actions">
+  <div class="actions-buttons">
+    <button type="button" class="button" data-action="check">Проверка</button>
+    <button type="button" class="button" data-action="pass">Прогнать сейчас</button>
+    <button type="button" class="button button-primary" data-action="confirm">Подтвердить запись</button>
+    <button type="button" class="button" data-action="retry">Повторить неуспешные</button>
+    <button type="button" class="button" data-action="catalog">Обновить каталог</button>
+  </div>
+  <p class="hint">
+    Одновременно выполняется одно действие. «Подтвердить запись» включает отправку в WB до перезапуска
+    и сохраняется в состоянии.
+  </p>
+</section>
+{{end}}
+{{end}}

@@ -108,7 +108,7 @@ func (r *Runner) zeroFromState() []wbapi.StockItem {
 // обнуляем только то, что реально стоит на складе: лишние позиции в запросе — это трафик.
 func (r *Runner) zeroFromWarehouse(ctx context.Context, pass *state.Pass) ([]wbapi.StockItem, error) {
 	if r.verifier == nil {
-		return nil, errors.New("чтение остатков недоступно")
+		return nil, errors.New("stocks reader is not configured")
 	}
 	catalog, err := r.refresher.Get(ctx)
 	if err != nil {

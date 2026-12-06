@@ -6,10 +6,11 @@
   <title>Остатки WB — синхронизация</title>
   <link rel="stylesheet" href="/static/status.css">
 </head>
-<body data-reload-key="{{.ReloadKey}}" class="health-{{.Health}}">
+<body data-reload-key="{{.ReloadKey}}" class="health-{{.Health}}{{if .Busy}} busy{{end}}">
   <main class="page">
     {{template "header" .}}
     {{template "banners" .}}
+    {{template "actions" .}}
     <section class="cards">
       {{template "lastpass" .}}
       {{template "file" .}}
@@ -17,8 +18,11 @@
       {{template "limiter" .}}
     </section>
     {{template "problems" .}}
+    {{template "ops" .}}
     {{template "footer" .}}
   </main>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
   <script src="/static/status.js" defer></script>
+  <script src="/static/actions.js" defer></script>
 </body>
 </html>{{end}}

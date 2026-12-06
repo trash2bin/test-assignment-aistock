@@ -144,6 +144,7 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 		RPS:               cfg.RPS,
 		DryRun:            dryRun,
 		VerifyAfterSend:   cfg.VerifyAfterSend,
+		FullResync:        cfg.FullResyncInterval.D(),
 		DuplicatePolicy:   cfg.DuplicatePolicy,
 		ZeroScope:         cfg.ZeroScope,
 		ZeroConfirmations: cfg.ZeroConfirmations,
@@ -151,7 +152,15 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 		Ingest:            ingestOptions(cfg),
 	}, log, st, refresher, senderFor(cfg, client, log, dryRun), client)
 
-	webServer, err := web.NewServer(cfg.WebAddr, webOptions(ctx, cfg, log, st, runner, client, dryRun), st, log)
+	actions := &web.Actions{
+		Runner:      runner,
+		Client:      client,
+		Store:       st,
+		Refresher:   refresher,
+		WarehouseID: cfg.WarehouseID,
+		Log:         log,
+	}
+	webServer, err := web.NewServer(cfg.WebAddr, webOptions(ctx, cfg, log, st, runner, client, dryRun), st, log, web.Deps{Actions: actions})
 	if err != nil {
 		log.Error("web ui is not available", "error", err)
 	} else {
@@ -198,6 +207,7 @@ func webOptions(ctx context.Context, cfg *config.Config, log *slog.Logger, st *s
 			AuthFailed:  func() bool { return runner.Stats().AuthFailed },
 			Limiter:     client.RateState,
 			PassStarted: func() time.Time { return runner.Stats().PassStarted },
+			DryRun:      runner.DryRun,
 		},
 	}
 }
@@ -285,67 +295,30 @@ func dumpCatalog(ctx context.Context, cfg *config.Config, log *slog.Logger, st *
 // будущее действие «Проверка» в интерфейсе: только чтение, ни одного PUT.
 func checkWBAPI(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store) error {
 	client := clientFor(cfg, log)
-	failures := 0
 
-	ok := func(format string, args ...any) { fmt.Printf("  ok   "+format+"\n", args...) }
-	fail := func(format string, args ...any) {
-		failures++
-		fmt.Printf("  FAIL "+format+"\n", args...)
-	}
-
-	fmt.Println("Проверка доступа к WB")
-
-	if err := client.Ping(ctx); err != nil {
-		fail("ping: %v", err)
-	} else {
-		ok("ping")
-	}
-
-	info, err := client.SellerInfo(ctx)
-	if err != nil {
-		fail("seller-info: %v", err)
-	} else {
-		ok("продавец: %s (id %s)", info.SupplierName, info.SupplierID)
-	}
-
-	warehouses, err := client.Warehouses(ctx)
-	if err != nil {
-		fail("склады: %v", err)
-	} else {
-		ok("склады: %d", len(warehouses))
-		found := false
-		for _, warehouse := range warehouses {
-			if warehouse.ID == cfg.WarehouseID {
-				found = true
-				ok("настроенный склад %d «%s»", warehouse.ID, warehouse.Name)
-			}
-		}
-		if !found {
-			fail("склад %d не найден среди %d складов", cfg.WarehouseID, len(warehouses))
-		}
-	}
-
-	catalog, _ := st.Catalog()
-	if len(catalog) == 0 {
-		fail("каталог не загружен: запустите с -catalog")
-	} else {
-		ids := make([]int64, 0, 5)
+	sample := make([]int64, 0, 5)
+	if catalog, _ := st.Catalog(); len(catalog) > 0 {
 		for _, item := range catalog {
-			if len(ids) == 5 {
+			if len(sample) == 5 {
 				break
 			}
-			ids = append(ids, item.ChrtID)
-		}
-		stocks, err := client.Stocks(ctx, cfg.WarehouseID, ids)
-		if err != nil {
-			fail("чтение остатков: %v", err)
-		} else {
-			ok("чтение остатков: %d из %d размеров", len(stocks), len(ids))
+			sample = append(sample, item.ChrtID)
 		}
 	}
 
-	if failures > 0 {
-		return fmt.Errorf("проверка не пройдена: провалено пунктов %d", failures)
+	report := client.Check(ctx, cfg.WarehouseID, sample)
+
+	fmt.Println("Проверка доступа к WB")
+	for _, item := range report.Items {
+		if item.OK {
+			fmt.Printf("  ok   %s: %s\n", item.Title, item.Text)
+			continue
+		}
+		fmt.Printf("  FAIL %s: %s\n", item.Title, item.Text)
+	}
+
+	if !report.OK() {
+		return fmt.Errorf("проверка не пройдена: провалено пунктов %d", report.Failures())
 	}
 	fmt.Println("всё в порядке, остатки не изменялись")
 	return nil

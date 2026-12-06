@@ -30,7 +30,8 @@ async function refresh() {
     const response = await fetch('/api/status', { cache: 'no-store' });
     if (!response.ok) return;
     const status = await response.json();
-    if (status.reloadKey && status.reloadKey !== reloadKey) {
+    // во время своей операции перезагрузкой управляет actions.js: иначе пропадёт тост
+    if (status.reloadKey && status.reloadKey !== reloadKey && !document.body.classList.contains('busy')) {
       location.reload();
       return;
     }

@@ -1,0 +1,32 @@
+{{define "ops"}}
+{{if .Ops}}
+<section class="card">
+  <h2>Журнал операций</h2>
+  <table class="problems ops">
+    <thead>
+      <tr><th>операция</th><th>начата</th><th>длительность</th><th>результат</th></tr>
+    </thead>
+    <tbody>
+      {{range .Ops}}
+      <tr class="op-{{.State}}">
+        <td>{{.Title}}</td>
+        <td class="mono">{{.StartedAt}}</td>
+        <td>{{if eq .State "running"}}идёт{{else}}{{.DurationMS}} мс{{end}}</td>
+        <td>
+          {{if eq .State "running"}}<span class="badge">в работе</span>{{end}}
+          {{.Message}}
+          {{if .Details}}
+          <ul class="details">
+            {{range .Details}}
+            <li class="{{if .OK}}ok{{else}}bad{{end}}">{{.Title}}: {{.Text}}</li>
+            {{end}}
+          </ul>
+          {{end}}
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}
+{{end}}

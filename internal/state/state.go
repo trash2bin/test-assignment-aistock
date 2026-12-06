@@ -55,6 +55,7 @@ type Pass struct {
 	Retries    int       `json:"retries"`
 	Verified   int       `json:"verified"`
 	Zeroed     int       `json:"zeroed"`
+	Resync     bool      `json:"resync,omitempty"`
 	DryRun     bool      `json:"dryRun"`
 	DurationMS int64     `json:"durationMs"`
 	Warnings   []string  `json:"warnings,omitempty"`
@@ -69,6 +70,7 @@ type State struct {
 	// сколько проходов подряд выгрузка недостоверна: обнуление ждёт ZERO_CONFIRMATIONS
 	UnreliableStreak int              `json:"unreliableStreak,omitempty"`
 	CatalogAt        time.Time        `json:"catalogAt,omitzero"`
+	LastFullResync   time.Time        `json:"lastFullResync,omitzero"`
 	LastPass         *Pass            `json:"lastPass,omitempty"`
 	Items            map[string]*Item `json:"items"`
 	Catalog          []CatalogItem    `json:"catalog,omitempty"`

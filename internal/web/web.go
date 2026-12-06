@@ -26,14 +26,21 @@ const (
 )
 
 type Server struct {
-	opts  Options
-	store *state.Store
-	log   *slog.Logger
-	pages *template.Template
-	http  *http.Server
+	opts    Options
+	store   *state.Store
+	log     *slog.Logger
+	pages   *template.Template
+	http    *http.Server
+	ops     *Ops
+	actions *Actions
 }
 
-func NewServer(addr string, opts Options, store *state.Store, log *slog.Logger) (*Server, error) {
+// Deps — то, что нужно странице и кнопкам; nil-поля отключают действия.
+type Deps struct {
+	Actions *Actions
+}
+
+func NewServer(addr string, opts Options, store *state.Store, log *slog.Logger, deps Deps) (*Server, error) {
 	pages, err := template.ParseFS(assets, "templates/*.html", "templates/parts/*.html")
 	if err != nil {
 		return nil, err
@@ -43,12 +50,14 @@ func NewServer(addr string, opts Options, store *state.Store, log *slog.Logger) 
 		return nil, err
 	}
 
-	server := &Server{opts: opts, store: store, log: log, pages: pages}
+	server := &Server{opts: opts, store: store, log: log, pages: pages, ops: NewOps(log), actions: deps.Actions}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", server.handlePage)
 	mux.HandleFunc("GET /api/status", server.handleStatus)
 	mux.HandleFunc("GET /healthz", server.handleHealth)
+	mux.HandleFunc("GET /api/ops", server.handleOps)
+	mux.HandleFunc("POST /actions/{kind}", server.handleAction)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(static))))
 
 	server.http = &http.Server{
@@ -88,7 +97,18 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) status() Status {
-	return Build(time.Now(), s.opts, s.store.Snapshot())
+	opts := s.opts
+	opts.Confirmed = s.store.Confirmed()
+	if opts.Runtime.DryRun != nil {
+		opts.DryRun = opts.Runtime.DryRun()
+	}
+
+	status := Build(time.Now(), opts, s.store.Snapshot())
+	status.Ops = s.ops.Snapshot()
+	status.CanAct = s.actions != nil
+	status.Busy = s.ops.Running()
+	status.ReloadKey = reloadKey(status)
+	return status
 }
 
 func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +127,45 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = page.WriteTo(w)
+}
+
+func (s *Server) handleOps(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ops": s.ops.Snapshot(), "running": s.ops.Running()})
+}
+
+// действие отвечает сразу идентификатором: проход идёт минуты, браузер столько не ждёт.
+func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
+	kind := r.PathValue("kind")
+	title, ok := actionTitle(kind)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "неизвестное действие"})
+		return
+	}
+	if s.actions == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": errNoActions.Error()})
+		return
+	}
+
+	op, err := s.ops.Start(kind, title, func(ctx context.Context) (string, []OpDetail, error) {
+		return s.actions.Run(ctx, kind)
+	})
+	if errors.Is(err, ErrBusy) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, op)
+}
+
+func writeJSON(w http.ResponseWriter, code int, body any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {

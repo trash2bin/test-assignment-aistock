@@ -273,7 +273,7 @@ func testServer(t *testing.T, opts Options, snap state.State) http.Handler {
 		t.Fatalf("seed state: %v", err)
 	}
 
-	server, err := NewServer("127.0.0.1:0", opts, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server, err := NewServer("127.0.0.1:0", opts, store, slog.New(slog.NewTextHandler(io.Discard, nil)), Deps{})
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}

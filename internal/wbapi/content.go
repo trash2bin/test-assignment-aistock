@@ -80,10 +80,10 @@ func (c *Client) Cards(ctx context.Context, onPage func([]Card) error) error {
 			return nil
 		}
 		if resp.Cursor.UpdatedAt == "" && resp.Cursor.NmID == 0 {
-			return fmt.Errorf("cards page %d: пустой курсор при полной странице", page)
+			return fmt.Errorf("cards page %d: empty cursor on a full page", page)
 		}
 		cursor.UpdatedAt = resp.Cursor.UpdatedAt
 		cursor.NmID = resp.Cursor.NmID
 	}
-	return fmt.Errorf("cards: превышено %d страниц", maxCardsPages)
+	return fmt.Errorf("cards: more than %d pages", maxCardsPages)
 }

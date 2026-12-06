@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,6 +32,7 @@ type Options struct {
 	QuotaReserve    float64
 	RPS             float64
 	DryRun          bool
+	FullResync      time.Duration
 	VerifyAfterSend bool
 	DuplicatePolicy string
 	ZeroScope       string
@@ -73,10 +76,14 @@ type Runner struct {
 	knownUnmapped map[string]struct{}
 	authFailed    atomic.Bool
 	passStarted   atomic.Int64
+	dryRun        atomic.Bool
+
+	// проход один: плановый и ручной не должны идти одновременно
+	passMu sync.Mutex
 }
 
 func NewRunner(opts Options, log *slog.Logger, store *state.Store, refresher *mapping.Refresher, sender Sender, verifier Verifier) *Runner {
-	return &Runner{
+	runner := &Runner{
 		opts:          opts,
 		log:           log,
 		store:         store,
@@ -86,6 +93,95 @@ func NewRunner(opts Options, log *slog.Logger, store *state.Store, refresher *ma
 		queue:         NewQueue(opts.PriorityAging),
 		quota:         NewQuota(opts.RPS, opts.QuotaReserve),
 		knownUnmapped: make(map[string]struct{}),
+	}
+	runner.dryRun.Store(opts.DryRun)
+	return runner
+}
+
+// переключает режим на ходу: подтверждение первого запуска не требует перезапуска.
+func (r *Runner) SetDryRun(dryRun bool) {
+	r.dryRun.Store(dryRun)
+}
+
+func (r *Runner) DryRun() bool {
+	return r.dryRun.Load()
+}
+
+// возвращает в очередь то, что WB отклонил: после этого позиции уйдут следующим проходом.
+func (r *Runner) RetryFailed() (int, error) {
+	r.passMu.Lock()
+	defer r.passMu.Unlock()
+
+	failed := 0
+	now := time.Now()
+	for _, item := range r.store.Items() {
+		if !failedItem(item) {
+			continue
+		}
+		failed++
+		r.queue.Push(Item{ChrtID: item.ChrtID, Barcode: item.Barcode, Amount: item.Desired, Class: ClassRetry, Enqueued: now})
+	}
+	if failed == 0 {
+		return 0, nil
+	}
+
+	err := r.store.Update(func(st *state.State) {
+		for _, item := range st.Items {
+			item.Terminal = false
+			item.LastError = ""
+		}
+	})
+	return failed, err
+}
+
+func failedItem(item state.Item) bool {
+	return item.Terminal || item.LastError != "" || (!item.SentAt.IsZero() && item.Sent != item.Desired)
+}
+
+// терминальный отказ не повторяем каждый проход: WB уже сказал, что такой позиции нет.
+func (r *Runner) terminalIDs() map[int64]struct{} {
+	terminal := make(map[int64]struct{})
+	for _, item := range r.store.Items() {
+		if item.Terminal {
+			terminal[item.ChrtID] = struct{}{}
+		}
+	}
+	return terminal
+}
+
+func withoutTerminal(changes []Change, terminal map[int64]struct{}) []Change {
+	if len(terminal) == 0 {
+		return changes
+	}
+	kept := changes[:0]
+	for _, change := range changes {
+		if _, ok := terminal[change.ChrtID]; !ok {
+			kept = append(kept, change)
+		}
+	}
+	return kept
+}
+
+func (r *Runner) fullResyncDue() bool {
+	if r.opts.FullResync <= 0 {
+		return false
+	}
+	last := r.store.Snapshot().LastFullResync
+	if last.IsZero() {
+		return false
+	}
+	return time.Since(last) >= r.opts.FullResync
+}
+
+func (r *Runner) markResync() {
+	if err := r.store.Update(func(st *state.State) {
+		st.LastFullResync = time.Now().UTC()
+		for _, item := range st.Items {
+			item.Terminal = false
+			item.LastError = ""
+		}
+	}); err != nil {
+		r.log.Error("full resync mark failed", "error", err)
 	}
 }
 
@@ -120,8 +216,11 @@ func (r *Runner) Run(ctx context.Context, signals <-chan Signal) {
 }
 
 func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
+	r.passMu.Lock()
+	defer r.passMu.Unlock()
+
 	started := time.Now()
-	pass = state.Pass{StartedAt: started.UTC(), Reason: reason, DryRun: r.opts.DryRun}
+	pass = state.Pass{StartedAt: started.UTC(), Reason: reason, DryRun: r.dryRun.Load()}
 	r.passStarted.Store(started.UnixNano())
 	defer func() {
 		r.passStarted.Store(0)
@@ -172,7 +271,16 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 		r.log.Warn("barcodes of one size disagree", "conflicts", len(result.Conflicts), "policy", r.opts.DuplicatePolicy)
 	}
 
-	changes := Diff(result.Desired, r.sentAmounts(), barcodesOf(result.Desired, catalog))
+	sent := r.sentAmounts()
+	if r.fullResyncDue() {
+		r.log.Info("full resync: all positions are resent", "interval", humanDuration(r.opts.FullResync))
+		sent = nil
+		r.markResync()
+		pass.Resync = true
+	}
+
+	changes := Diff(result.Desired, sent, barcodesOf(result.Desired, catalog))
+	changes = withoutTerminal(changes, r.terminalIDs())
 	pass.Changed = len(changes)
 
 	now := time.Now()
@@ -277,7 +385,7 @@ func (r *Runner) sendBatch(ctx context.Context, items []*Item, pass *state.Pass)
 		return
 	}
 
-	if !r.opts.DryRun {
+	if !r.dryRun.Load() {
 		r.applyOutcome(items, outcome)
 	}
 
@@ -307,7 +415,7 @@ func (r *Runner) sendBatch(ctx context.Context, items []*Item, pass *state.Pass)
 		}
 	}
 
-	if r.opts.VerifyAfterSend && !r.opts.DryRun && len(confirmed) > 0 {
+	if r.opts.VerifyAfterSend && !r.dryRun.Load() && len(confirmed) > 0 {
 		r.verify(ctx, confirmed, pass)
 	}
 }
@@ -415,6 +523,13 @@ func (r *Runner) verify(ctx context.Context, items []*Item, pass *state.Pass) {
 	if err := r.store.Save(); err != nil {
 		r.log.Error("state save failed", "error", err)
 	}
+}
+
+func humanDuration(d time.Duration) string {
+	if d < time.Minute {
+		return strconv.Itoa(int(d.Seconds())) + "s"
+	}
+	return strconv.Itoa(int(d.Minutes())) + "m"
 }
 
 func retryableRead(err error) bool {

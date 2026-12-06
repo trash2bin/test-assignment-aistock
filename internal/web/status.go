@@ -30,6 +30,7 @@ type Runtime struct {
 	AuthFailed  func() bool
 	Limiter     func() wbapi.RateState
 	PassStarted func() time.Time
+	DryRun      func() bool
 }
 
 type Options struct {
@@ -60,6 +61,9 @@ type Status struct {
 	Limiter   Limiter   `json:"limiter"`
 	Queue     Queue     `json:"queue"`
 	Pass      Running   `json:"pass"`
+	Ops       []Op      `json:"ops"`
+	CanAct    bool      `json:"canAct"`
+	Busy      bool      `json:"busy"`
 	Banners   []Banner  `json:"banners"`
 	Problems  []Problem `json:"problems"`
 	Counters  Counters  `json:"counters"`
@@ -220,6 +224,10 @@ func reloadKey(status Status) string {
 	parts = append(parts, strconv.Itoa(len(status.Problems)))
 	for _, problem := range status.Problems {
 		parts = append(parts, strconv.FormatInt(problem.ChrtID, 10)+"|"+problem.Error)
+	}
+	parts = append(parts, strconv.FormatBool(status.Busy))
+	for _, op := range status.Ops {
+		parts = append(parts, op.ID+"|"+op.State)
 	}
 	return strings.Join(parts, ";")
 }
