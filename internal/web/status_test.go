@@ -598,3 +598,21 @@ func TestSummaryCountsPositionsInDryRun(t *testing.T) {
 		t.Fatalf("в пробном режиме число позиций потерялось: %q", status.Summary.Detail)
 	}
 }
+
+// вкладка должна отличаться от остальных: иконка есть в разметке и отдаётся по адресу.
+func TestPageHasFavicon(t *testing.T) {
+	handler := testServerWithActions(t, testOptions(t), state.State{})
+
+	body := readBody(t, get(t, handler, "/"))
+	if !strings.Contains(body, `href="/static/favicon.svg"`) {
+		t.Fatal("в <head> нет иконки вкладки")
+	}
+
+	response := get(t, handler, "/static/favicon.svg")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("иконка не отдаётся: %d", response.StatusCode)
+	}
+	if ct := response.Header.Get("Content-Type"); !strings.Contains(ct, "image/svg") {
+		t.Fatalf("неожиданный Content-Type иконки: %q", ct)
+	}
+}
