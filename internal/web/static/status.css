@@ -83,11 +83,16 @@ h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
 
 .cards {
   display: grid;
-  align-items: start;
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
   gap: 16px;
   margin-bottom: 16px;
 }
+
+.cards:empty { display: none; }
+.cards-single { grid-template-columns: minmax(0, 1fr); }
+.cards-single .numbers { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.cards .card { display: flex; flex-direction: column; }
+.cards .card > .hint:last-child { margin-top: auto; }
 
 .card {
   padding: 16px;
@@ -101,8 +106,9 @@ h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
 
 .numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin: 0; }
 .numbers div { min-width: 0; }
+.numbers .span-2 { grid-column: 1 / -1; }
 .numbers dt { color: var(--muted); font-size: 12px; }
-.numbers dd { margin: 2px 0 0; font-size: 18px; font-variant-numeric: tabular-nums; }
+.numbers dd { margin: 2px 0 0; font-size: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .muted { color: var(--muted); margin: 0 0 12px; font-size: 14px; }
 .path { word-break: break-all; }
@@ -120,9 +126,19 @@ h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
 .dot { color: var(--muted); }
 
 .problems { width: 100%; border-collapse: collapse; font-size: 14px; }
-.problems th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
-.problems td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.problems .c-line { width: 64px; }
+.problems th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.problems td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .problems tr:last-child td { border-bottom: none; }
+.problems td.c-line { color: var(--muted); }
+.problems .raw {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
 
 .footer { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 13px; }
@@ -323,6 +339,14 @@ body.busy .button { opacity: 0.5; cursor: progress; }
 .button-danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad); color: #fff; }
 
 .cards-diagnostics { margin-top: 4px; }
+
+@media (max-width: 780px) {
+  .cards-single .numbers { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 480px) {
+  .cards-single .numbers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .cards-diagnostics .card h2 { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.03em; }
 
 .codes-details summary {

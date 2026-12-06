@@ -4,10 +4,11 @@
   {{if .File.Exists}}
   <p class="muted path">{{.File.Path}}</p>
   <dl class="numbers">
-    <div><dt>изменён</dt><dd data-field="file.modifiedAt">{{.File.ModifiedAt}}</dd></div>
+    <div class="span-2"><dt>изменён</dt><dd data-field="file.modifiedAt">{{.File.ModifiedAt}}</dd></div>
     <div><dt>возраст</dt><dd data-field="file.ageText" class="{{if .File.Stale}}bad{{end}}">{{.File.AgeText}}</dd></div>
     <div><dt>размер</dt><dd data-field="file.sizeText">{{.File.SizeText}}</dd></div>
   </dl>
+  <p class="hint">Файл перечитывается перед каждым проходом: нажимать ничего не нужно.</p>
   {{else}}
   <p class="muted path">{{.File.Path}}</p>
   <p class="hint bad">Файл не читается: {{.File.Error}}</p>

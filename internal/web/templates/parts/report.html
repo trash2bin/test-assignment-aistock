@@ -7,15 +7,18 @@
   {{if .Problems}}
   <p class="muted">Строки, которые разбор не принял{{if .ProblemsOmitted}}: показаны первые {{len .Problems}} из {{.BadRows}}, ещё {{.ProblemsOmitted}} не поместились{{end}}.</p>
   <table class="problems">
+    <colgroup><col class="c-line"><col></colgroup>
     <thead>
-      <tr><th>строка</th><th>что не так</th><th>как в файле</th></tr>
+      <tr><th>строка</th><th>что не так и как это выглядит в файле</th></tr>
     </thead>
     <tbody>
       {{range .Problems}}
       <tr>
-        <td class="mono">{{.Line}}</td>
-        <td class="{{if eq .Level "error"}}bad{{end}}">{{.Reason}}</td>
-        <td class="mono muted">{{.Raw}}</td>
+        <td class="mono c-line">{{.Line}}</td>
+        <td>
+          <span class="{{if eq .Level "error"}}bad{{end}}">{{.Reason}}</span>
+          <code class="raw">{{.Raw}}</code>
+        </td>
       </tr>
       {{end}}
     </tbody>
