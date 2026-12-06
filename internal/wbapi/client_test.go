@@ -1,6 +1,7 @@
 package wbapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -223,5 +225,63 @@ func TestLimiterRespectsContext(t *testing.T) {
 	defer cancel()
 	if err := lim.Wait(ctx); err == nil {
 		t.Fatal("ожидалась отмена по контексту на втором слоте")
+	}
+}
+
+func testClientWithLog(t *testing.T, handler http.HandlerFunc) (*Client, *bytes.Buffer) {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	buf := &bytes.Buffer{}
+	log := slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	client := New(Config{
+		Token:          "test-token",
+		ContentURL:     srv.URL,
+		MarketplaceURL: srv.URL,
+		CommonURL:      srv.URL,
+		HTTPTimeout:    5 * time.Second,
+		ConnectTimeout: 2 * time.Second,
+		MarketplaceRPS: 1000,
+		ContentRPS:     1000,
+	}, log)
+	return client, buf
+}
+
+func TestRequestLogRecordHasNoToken(t *testing.T) {
+	client, buf := testClientWithLog(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"stocks":[{"chrtId":111,"amount":2}]}`))
+	})
+
+	if _, err := client.Stocks(context.Background(), 918681, []int64{111}); err != nil {
+		t.Fatalf("stocks: %v", err)
+	}
+
+	out := buf.String()
+	for _, want := range []string{`"msg":"wb request"`, `"method":"POST"`, `"status":200`, `"duration_ms"`, `"request"`, `"response"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log record lacks %s: %s", want, out)
+		}
+	}
+	if strings.Contains(out, "test-token") {
+		t.Fatalf("token leaked into log: %s", out)
+	}
+}
+
+func TestLargeBodyIsTruncatedAndMovedToDebug(t *testing.T) {
+	client, buf := testClientWithLog(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"stocks":[{"chrtId":111,"amount":2}],"pad":"` + strings.Repeat("x", maxBodyLog+100) + `"}`))
+	})
+
+	if _, err := client.Stocks(context.Background(), 918681, []int64{111}); err != nil {
+		t.Fatalf("stocks: %v", err)
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "обрезано, всего") {
+		t.Fatalf("large body is not truncated: %s", out)
+	}
+	if strings.Count(out, `"msg":"wb request"`) != 1 {
+		t.Fatalf("expected one summary record: %s", out)
 	}
 }

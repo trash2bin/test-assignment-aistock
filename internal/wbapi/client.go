@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -44,6 +45,10 @@ type Client struct {
 	content *Limiter
 	market  *Limiter
 	common  *Limiter
+
+	mu          sync.Mutex
+	consec429   int
+	bannedUntil time.Time
 }
 
 func New(cfg Config, log *slog.Logger) *Client {
@@ -59,14 +64,17 @@ func New(cfg Config, log *slog.Logger) *Client {
 		MaxIdleConnsPerHost: 2,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &Client{
+	c := &Client{
 		cfg:     cfg,
 		http:    &http.Client{Transport: transport, Timeout: cfg.HTTPTimeout},
 		log:     log,
 		content: NewLimiter(cfg.ContentRPS),
-		market:  NewLimiter(cfg.MarketplaceRPS),
-		common:  NewLimiter(cfg.MarketplaceRPS),
+		// common и marketplace делят один лимит токена: два отдельных лимитера давали два
+		// запроса в одну секунду и 429 на первом же проходе.
+		market: NewLimiter(cfg.MarketplaceRPS),
 	}
+	c.common = c.market
+	return c
 }
 
 // описывает отказ WB. RetryAfter приходит от сервера при 429 и важнее любых наших настроек.
@@ -78,6 +86,7 @@ type APIError struct {
 	Message    string
 	RetryAfter time.Duration
 	Body       string
+	Raw        []byte
 }
 
 func (e *APIError) Error() string {
@@ -101,6 +110,11 @@ func (e *APIError) IsRetryable() bool {
 	default:
 		return false
 	}
+}
+
+// сообщает, что тело не принято целиком: помогает только дробление батча.
+func (e *APIError) NeedsSplit() bool {
+	return e.Status == http.StatusBadRequest || e.Status == http.StatusUnprocessableEntity
 }
 
 // сообщает, что дело в токене: повторять бессмысленно, нужен человек.
@@ -170,6 +184,12 @@ func (c *Client) doJSON(ctx context.Context, lim *Limiter, method, rawURL string
 			"request", truncate(payload), "response", truncate(body))
 	}
 
+	if resp.StatusCode == http.StatusTooManyRequests {
+		apiErr := newAPIError(method, rawURL, resp, body)
+		c.noteRateLimit(lim, apiErr.RetryAfter)
+		return apiErr
+	}
+	c.noteSuccess()
 	if resp.StatusCode >= http.StatusBadRequest {
 		return newAPIError(method, rawURL, resp, body)
 	}
@@ -188,6 +208,7 @@ func newAPIError(method, rawURL string, resp *http.Response, body []byte) *APIEr
 		URL:        rawURL,
 		Status:     resp.StatusCode,
 		Body:       truncate(body),
+		Raw:        body,
 		RetryAfter: retryAfter(resp.Header),
 	}
 	code, message := parseErrorBody(body)

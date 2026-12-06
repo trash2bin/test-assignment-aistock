@@ -3,6 +3,7 @@ package wbapi
 
 import (
 	"context"
+	"math/rand/v2"
 	"sync"
 	"time"
 )
@@ -12,6 +13,7 @@ import (
 type Limiter struct {
 	mu       sync.Mutex
 	interval time.Duration
+	jitter   time.Duration
 	next     time.Time
 	blocked  time.Time
 }
@@ -20,7 +22,10 @@ func NewLimiter(rps float64) *Limiter {
 	if rps <= 0 {
 		rps = 1
 	}
-	return &Limiter{interval: time.Duration(float64(time.Second) / rps)}
+	// Запас 10%: окно на стороне WB считается от прихода запроса, и ровно 1 rps
+	// упирается в 429 на четвёртом запросе подряд.
+	interval := time.Duration(float64(time.Second) / rps * 1.1)
+	return &Limiter{interval: interval, jitter: interval / 10}
 }
 
 // ждёт ближайший свободный слот. Отмена контекста прерывает ожидание.
@@ -37,7 +42,7 @@ func (l *Limiter) Wait(ctx context.Context) error {
 	if l.blocked.After(slot) {
 		slot = l.blocked
 	}
-	l.next = slot.Add(l.interval)
+	l.next = slot.Add(l.interval + l.randomJitter())
 	l.mu.Unlock()
 
 	delay := time.Until(slot)
@@ -53,6 +58,13 @@ func (l *Limiter) Wait(ctx context.Context) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+func (l *Limiter) randomJitter() time.Duration {
+	if l.jitter <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int64N(int64(l.jitter)))
 }
 
 // останавливает выдачу разрешений на d: так сервис соблюдает паузу из 429 и бан.

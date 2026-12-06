@@ -33,6 +33,7 @@ func run() error {
 		configPath  = flag.String("config", "", "путь к config.json (по умолчанию CONFIG_PATH или ./config.json)")
 		check       = flag.Bool("check", false, "проверить конфигурацию и состояние, затем выйти")
 		catalogDump = flag.Bool("catalog", false, "прочитать каталог WB, сверить с выгрузкой и выйти")
+		checkWB     = flag.Bool("check-wb", false, "проверить доступ к WB без изменения остатков и выйти")
 	)
 	flag.Parse()
 
@@ -98,6 +99,9 @@ func run() error {
 
 	if *catalogDump {
 		return dumpCatalog(ctx, cfg, log, st)
+	}
+	if *checkWB {
+		return checkWBAPI(ctx, cfg, log, st)
 	}
 
 	<-ctx.Done()
@@ -167,6 +171,75 @@ func dumpCatalog(ctx context.Context, cfg *config.Config, log *slog.Logger, st *
 		}
 		fmt.Println("  нет в каталоге:", barcode)
 	}
+	return nil
+}
+
+// checkWBAPI — будущее действие «Проверка» в интерфейсе: только чтение, ни одного PUT.
+func checkWBAPI(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store) error {
+	client := clientFor(cfg, log)
+	failures := 0
+
+	ok := func(format string, args ...any) { fmt.Printf("  ok   "+format+"\n", args...) }
+	fail := func(format string, args ...any) {
+		failures++
+		fmt.Printf("  FAIL "+format+"\n", args...)
+	}
+
+	fmt.Println("Проверка доступа к WB")
+
+	if err := client.Ping(ctx); err != nil {
+		fail("ping: %v", err)
+	} else {
+		ok("ping")
+	}
+
+	info, err := client.SellerInfo(ctx)
+	if err != nil {
+		fail("seller-info: %v", err)
+	} else {
+		ok("продавец: %s (id %s)", info.SupplierName, info.SupplierID)
+	}
+
+	warehouses, err := client.Warehouses(ctx)
+	if err != nil {
+		fail("склады: %v", err)
+	} else {
+		ok("склады: %d", len(warehouses))
+		found := false
+		for _, warehouse := range warehouses {
+			if warehouse.ID == cfg.WarehouseID {
+				found = true
+				ok("настроенный склад %d «%s»", warehouse.ID, warehouse.Name)
+			}
+		}
+		if !found {
+			fail("склад %d не найден среди %d складов", cfg.WarehouseID, len(warehouses))
+		}
+	}
+
+	catalog, _ := st.Catalog()
+	if len(catalog) == 0 {
+		fail("каталог не загружен: запустите с -catalog")
+	} else {
+		ids := make([]int64, 0, 5)
+		for _, item := range catalog {
+			if len(ids) == 5 {
+				break
+			}
+			ids = append(ids, item.ChrtID)
+		}
+		stocks, err := client.Stocks(ctx, cfg.WarehouseID, ids)
+		if err != nil {
+			fail("чтение остатков: %v", err)
+		} else {
+			ok("чтение остатков: %d из %d размеров", len(stocks), len(ids))
+		}
+	}
+
+	if failures > 0 {
+		return fmt.Errorf("проверка не пройдена: провалено пунктов %d", failures)
+	}
+	fmt.Println("всё в порядке, остатки не изменялись")
 	return nil
 }
 
