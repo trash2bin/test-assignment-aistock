@@ -7,13 +7,18 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"stocksync/internal/config"
+	"stocksync/internal/ingest"
 	"stocksync/internal/logging"
+	"stocksync/internal/mapping"
 	"stocksync/internal/state"
+	"stocksync/internal/wbapi"
 )
 
 func main() {
@@ -25,8 +30,9 @@ func main() {
 
 func run() error {
 	var (
-		configPath = flag.String("config", "", "путь к config.json (по умолчанию CONFIG_PATH или ./config.json)")
-		check      = flag.Bool("check", false, "проверить конфигурацию и состояние, затем выйти")
+		configPath  = flag.String("config", "", "путь к config.json (по умолчанию CONFIG_PATH или ./config.json)")
+		check       = flag.Bool("check", false, "проверить конфигурацию и состояние, затем выйти")
+		catalogDump = flag.Bool("catalog", false, "прочитать каталог WB, сверить с выгрузкой и выйти")
 	)
 	flag.Parse()
 
@@ -90,8 +96,77 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if *catalogDump {
+		return dumpCatalog(ctx, cfg, log, st)
+	}
+
 	<-ctx.Done()
 	log.Info("shutdown signal received")
+	return nil
+}
+
+func clientFor(cfg *config.Config, log *slog.Logger) *wbapi.Client {
+	return wbapi.New(wbapi.Config{
+		Token:          cfg.Token,
+		ContentURL:     cfg.ContentURL,
+		MarketplaceURL: cfg.MarketplaceURL,
+		CommonURL:      cfg.CommonURL,
+		HTTPTimeout:    cfg.HTTPTimeout.D(),
+		ConnectTimeout: cfg.ConnectTimeout.D(),
+		MarketplaceRPS: cfg.RPS,
+		ContentRPS:     cfg.ContentRPS,
+	}, log)
+}
+
+func ingestOptions(cfg *config.Config) ingest.Options {
+	return ingest.Options{
+		DuplicatePolicy:      cfg.DuplicatePolicy,
+		InvalidAmountPolicy:  cfg.InvalidAmountPolicy,
+		InvalidBarcodePolicy: cfg.InvalidBarcodePolicy,
+		MaxAmount:            cfg.MaxAmount,
+		MaxBadRatio:          cfg.MaxBadRatio,
+		ReadAttempts:         2,
+	}
+}
+
+// dumpCatalog — диагностика без записи в WB: проверяет доступ к каталогу и показывает,
+// сколько баркодов выгрузки вообще может быть отправлено.
+func dumpCatalog(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store) error {
+	client := clientFor(cfg, log)
+	catalog := mapping.NewCatalog()
+
+	started := time.Now()
+	if err := client.Cards(ctx, func(cards []wbapi.Card) error {
+		catalog.Add(cards)
+		return nil
+	}); err != nil {
+		return err
+	}
+	catalog.FetchedAt = time.Now().UTC()
+	if err := st.SetCatalog(catalog.Items(), catalog.FetchedAt); err != nil {
+		log.Warn("catalog cache not saved", "error", err)
+	}
+
+	fmt.Printf("каталог: карточек %d, размеров %d, баркодов %d, конфликтов %d, за %s\n",
+		catalog.Cards, len(catalog.ByChrtID), catalog.Skus, len(catalog.Conflicts),
+		time.Since(started).Round(time.Millisecond))
+
+	snapshot, err := ingest.Parse(cfg.StocksPath, ingestOptions(cfg))
+	if err != nil {
+		return err
+	}
+	result := mapping.Map(snapshot.Positions, catalog, cfg.DuplicatePolicy)
+
+	fmt.Printf("выгрузка: строк %d, позиций %d, битых %d\n", snapshot.Rows, len(snapshot.Positions), snapshot.BadRows)
+	fmt.Printf("сопоставлено размеров %d, не сопоставлено баркодов %d, конфликтов остатков %d\n",
+		len(result.Desired), len(result.Unmapped), len(result.Conflicts))
+	for i, barcode := range result.Unmapped {
+		if i == 10 {
+			fmt.Printf("  ... и ещё %d\n", len(result.Unmapped)-10)
+			break
+		}
+		fmt.Println("  нет в каталоге:", barcode)
+	}
 	return nil
 }
 

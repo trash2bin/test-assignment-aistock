@@ -84,6 +84,7 @@ type Config struct {
 	WatchInterval      Duration `json:"watch_interval"`
 	StaleAfter         Duration `json:"stale_after"`
 	RPS                float64  `json:"rps"`
+	ContentRPS         float64  `json:"content_rps"`
 	QuotaReserve       float64  `json:"quota_reserve"`
 	PriorityAging      Duration `json:"priority_aging"`
 	RetryInterval      Duration `json:"retry_interval"`
@@ -132,6 +133,7 @@ func Defaults() *Config {
 		WatchInterval:      Duration(5 * time.Second),
 		StaleAfter:         Duration(30 * time.Minute),
 		RPS:                1,
+		ContentRPS:         5,
 		QuotaReserve:       0.25,
 		PriorityAging:      Duration(10 * time.Minute),
 		RetryInterval:      Duration(30 * time.Second),
@@ -284,6 +286,7 @@ var envBindings = []struct {
 	{"WATCH_INTERVAL", setDur(func(c *Config) *Duration { return &c.WatchInterval })},
 	{"STALE_AFTER", setDur(func(c *Config) *Duration { return &c.StaleAfter })},
 	{"RPS", setFloat(func(c *Config) *float64 { return &c.RPS })},
+	{"CONTENT_RPS", setFloat(func(c *Config) *float64 { return &c.ContentRPS })},
 	{"QUOTA_RESERVE", setFloat(func(c *Config) *float64 { return &c.QuotaReserve })},
 	{"PRIORITY_AGING", setDur(func(c *Config) *Duration { return &c.PriorityAging })},
 	{"RETRY_INTERVAL", setDur(func(c *Config) *Duration { return &c.RetryInterval })},
@@ -367,6 +370,9 @@ func (c *Config) Validate() error {
 	}
 	if c.RPS <= 0 || c.RPS > 10 {
 		p = append(p, "RPS должен быть в диапазоне (0, 10]")
+	}
+	if c.ContentRPS <= 0 || c.ContentRPS > 20 {
+		p = append(p, "CONTENT_RPS должен быть в диапазоне (0, 20]")
 	}
 	if c.QuotaReserve < 0 || c.QuotaReserve > 0.9 {
 		p = append(p, "QUOTA_RESERVE должен быть в диапазоне [0, 0.9]")

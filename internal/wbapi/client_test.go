@@ -1,0 +1,227 @@
+package wbapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func testClient(t *testing.T, handler http.HandlerFunc) *Client {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return New(Config{
+		Token:          "test-token",
+		ContentURL:     srv.URL,
+		MarketplaceURL: srv.URL,
+		CommonURL:      srv.URL,
+		HTTPTimeout:    5 * time.Second,
+		ConnectTimeout: 2 * time.Second,
+		MarketplaceRPS: 1000,
+		ContentRPS:     1000,
+	}, log)
+}
+
+func makeCards(from, count int) []Card {
+	cards := make([]Card, 0, count)
+	for i := 0; i < count; i++ {
+		n := from + i
+		cards = append(cards, Card{
+			NmID:       int64(n),
+			VendorCode: fmt.Sprintf("vendor-%d", n),
+			Sizes: []CardSize{{
+				ChrtID:   int64(100000 + n),
+				TechSize: "0",
+				SKUs:     []string{fmt.Sprintf("20%011d", n)},
+			}},
+		})
+	}
+	return cards
+}
+
+func TestCardsPagination(t *testing.T) {
+	var (
+		requests int
+		bodies   []map[string]any
+	)
+
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if got := r.Header.Get("Authorization"); got != "test-token" {
+			t.Errorf("Authorization = %q", got)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("тело запроса: %v", err)
+		}
+		bodies = append(bodies, body)
+
+		w.Header().Set("Content-Type", "application/json")
+		switch requests {
+		case 1:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"cards":  makeCards(0, 100),
+				"cursor": map[string]any{"updatedAt": "2026-01-01T00:00:00Z", "nmID": 99, "total": 100},
+			})
+		case 2:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"cards":  makeCards(100, 100),
+				"cursor": map[string]any{"updatedAt": "2026-01-02T00:00:00Z", "nmID": 199, "total": 100},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"cards":  makeCards(200, 5),
+				"cursor": map[string]any{"updatedAt": "2026-01-03T00:00:00Z", "nmID": 204, "total": 5},
+			})
+		}
+	})
+
+	var cards []Card
+	err := client.Cards(context.Background(), func(page []Card) error {
+		cards = append(cards, page...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Cards: %v", err)
+	}
+
+	if requests != 3 {
+		t.Errorf("запросов = %d, ожидалось 3", requests)
+	}
+	if len(cards) != 205 {
+		t.Errorf("карточек = %d, ожидалось 205", len(cards))
+	}
+
+	cursor := func(i int) map[string]any {
+		return bodies[i]["settings"].(map[string]any)["cursor"].(map[string]any)
+	}
+	if limit := cursor(0)["limit"].(float64); limit != 100 {
+		t.Errorf("limit первой страницы = %v", limit)
+	}
+	if _, ok := cursor(0)["updatedAt"]; ok {
+		t.Error("в первом запросе курсора быть не должно")
+	}
+	if got := cursor(1)["updatedAt"]; got != "2026-01-01T00:00:00Z" {
+		t.Errorf("updatedAt второй страницы = %v", got)
+	}
+	if got := cursor(1)["nmID"].(float64); got != 99 {
+		t.Errorf("nmID второй страницы = %v", got)
+	}
+	if got := cursor(2)["nmID"].(float64); got != 199 {
+		t.Errorf("nmID третьей страницы = %v", got)
+	}
+}
+
+func TestAPIErrorClassification(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		header    map[string]string
+		body      string
+		wantAuth  bool
+		wantRetry bool
+		wantAfter time.Duration
+		wantCode  string
+	}{
+		{
+			name: "токен просрочен", status: http.StatusUnauthorized,
+			body:     `{"code":"Unauthorized","message":"token expired"}`,
+			wantAuth: true, wantCode: "Unauthorized",
+		},
+		{
+			name: "бан на минуту", status: http.StatusTooManyRequests,
+			header:    map[string]string{"X-Ratelimit-Retry": "60"},
+			body:      `{"code":"429","message":"too many requests"}`,
+			wantRetry: true, wantAfter: 60 * time.Second,
+		},
+		{
+			name: "сервер упал", status: http.StatusInternalServerError,
+			body: `{"code":"500","message":"internal"}`, wantRetry: true,
+		},
+		{
+			name: "частичный успех", status: http.StatusConflict,
+			body: `[{"code":"NotFound","message":"Not found","data":[{"chrtId":1}]}]`, wantCode: "NotFound",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tc.header {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+
+			var out map[string]any
+			err := client.doJSON(context.Background(), client.market, http.MethodPost, client.cfg.MarketplaceURL, map[string]any{"x": 1}, &out)
+			if err == nil {
+				t.Fatal("ожидалась ошибка")
+			}
+			apiErr, ok := AsAPIError(err)
+			if !ok {
+				t.Fatalf("ожидалась APIError, получено %T: %v", err, err)
+			}
+			if apiErr.IsAuth() != tc.wantAuth {
+				t.Errorf("IsAuth = %t", apiErr.IsAuth())
+			}
+			if apiErr.IsRetryable() != tc.wantRetry {
+				t.Errorf("IsRetryable = %t", apiErr.IsRetryable())
+			}
+			if apiErr.RetryAfter != tc.wantAfter {
+				t.Errorf("RetryAfter = %v, ожидалось %v", apiErr.RetryAfter, tc.wantAfter)
+			}
+			if tc.wantCode != "" && apiErr.Code != tc.wantCode {
+				t.Errorf("Code = %q, ожидалось %q", apiErr.Code, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestLimiterSpacing(t *testing.T) {
+	lim := NewLimiter(100) // слот каждые 10 мс
+	start := time.Now()
+	for i := 0; i < 5; i++ {
+		if err := lim.Wait(context.Background()); err != nil {
+			t.Fatalf("Wait: %v", err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed < 35*time.Millisecond {
+		t.Errorf("5 запросов за %v: лимитер пропускает всплески", elapsed)
+	}
+}
+
+func TestLimiterBlock(t *testing.T) {
+	lim := NewLimiter(1000)
+	lim.Block(80 * time.Millisecond)
+
+	start := time.Now()
+	if err := lim.Wait(context.Background()); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 60*time.Millisecond {
+		t.Errorf("пауза не соблюдена: %v", elapsed)
+	}
+}
+
+func TestLimiterRespectsContext(t *testing.T) {
+	lim := NewLimiter(1)
+	if err := lim.Wait(context.Background()); err != nil {
+		t.Fatalf("первый слот должен выдаваться сразу: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := lim.Wait(ctx); err == nil {
+		t.Fatal("ожидалась отмена по контексту на втором слоте")
+	}
+}

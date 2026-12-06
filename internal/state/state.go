@@ -30,6 +30,16 @@ type Item struct {
 	LastError  string    `json:"lastError,omitempty"`
 }
 
+// CatalogItem — одна пара «баркод — размер» из каталога WB. Кэш переживает недоступность content API:
+// без него сервис не знает chrtId и не может отправлять остатки.
+type CatalogItem struct {
+	ChrtID     int64  `json:"chrtId"`
+	NmID       int64  `json:"nmId,omitempty"`
+	VendorCode string `json:"vendorCode,omitempty"`
+	Barcode    string `json:"barcode"`
+	TechSize   string `json:"techSize,omitempty"`
+}
+
 // результат одного прохода синхронизации для истории и интерфейса.
 type Pass struct {
 	StartedAt  time.Time `json:"startedAt"`
@@ -56,6 +66,7 @@ type State struct {
 	CatalogAt time.Time        `json:"catalogAt,omitzero"`
 	LastPass  *Pass            `json:"lastPass,omitempty"`
 	Items     map[string]*Item `json:"items"`
+	Catalog   []CatalogItem    `json:"catalog,omitempty"`
 }
 
 // единственный владелец состояния. Все методы безопасны для конкурентного вызова,
@@ -125,6 +136,7 @@ func (s *Store) Snapshot() State {
 
 func (s *Store) copyLocked() State {
 	cp := s.cur
+	cp.Catalog = append([]CatalogItem(nil), s.cur.Catalog...)
 	cp.Items = make(map[string]*Item, len(s.cur.Items))
 	for k, v := range s.cur.Items {
 		if v == nil {
@@ -203,6 +215,21 @@ func (s *Store) saveLocked() error {
 		_ = d.Close()
 	}
 	return nil
+}
+
+// SetCatalog сохраняет каталог и время его получения: это единственный источник chrtId при недоступном WB.
+func (s *Store) SetCatalog(items []CatalogItem, at time.Time) error {
+	return s.Update(func(st *State) {
+		st.Catalog = items
+		st.CatalogAt = at
+	})
+}
+
+// Catalog отдаёт копию кэша каталога и время его обновления.
+func (s *Store) Catalog() ([]CatalogItem, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]CatalogItem(nil), s.cur.Catalog...), s.cur.CatalogAt
 }
 
 // фиксирует подтверждение первого запуска: после него сервис имеет право писать в WB.
