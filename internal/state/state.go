@@ -49,6 +49,7 @@ type Pass struct {
 	Sent       int       `json:"sent"`
 	Failed     int       `json:"failed"`
 	Unmapped   int       `json:"unmapped"`
+	Conflicts  int       `json:"conflicts"`
 	BadRows    int       `json:"badRows"`
 	Requests   int       `json:"requests"`
 	Retries    int       `json:"retries"`

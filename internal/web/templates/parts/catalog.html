@@ -1,0 +1,14 @@
+{{define "catalog"}}
+<article class="card">
+  <h2>Каталог WB</h2>
+  <dl class="numbers">
+    <div><dt>карточек</dt><dd data-field="catalog.cards">{{.Catalog.Cards}}</dd></div>
+    <div><dt>размеров</dt><dd data-field="catalog.sizes">{{.Catalog.Sizes}}</dd></div>
+    <div><dt>баркодов</dt><dd data-field="catalog.barcodes">{{.Catalog.Barcodes}}</dd></div>
+    <div><dt>вне WB</dt><dd data-field="catalog.unmapped" class="{{if .Catalog.Unmapped}}bad{{end}}">{{.Catalog.Unmapped}}</dd></div>
+    <div><dt>конфликтов</dt><dd data-field="catalog.conflicts" class="{{if .Catalog.Conflicts}}bad{{end}}">{{.Catalog.Conflicts}}</dd></div>
+    <div><dt>обновлён</dt><dd data-field="catalog.fetchedAt">{{if .Catalog.FetchedAt}}{{.Catalog.FetchedAt}}{{else}}—{{end}}</dd></div>
+  </dl>
+  {{if .Catalog.AgeMinutes}}<p class="hint">Кэшу {{.Catalog.AgeMinutes}} мин, обновляется по CATALOG_TTL.</p>{{end}}
+</article>
+{{end}}

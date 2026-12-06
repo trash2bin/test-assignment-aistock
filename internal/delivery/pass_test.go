@@ -416,7 +416,7 @@ func TestPassStopsOnAuthError(t *testing.T) {
 	sender.setErr(&wbapi.APIError{Status: 401, Method: "PUT", URL: "test"})
 
 	runner.Pass(context.Background(), "auth")
-	if !runner.authFailed {
+	if !runner.authFailed.Load() {
 		t.Fatal("401 must stop sending")
 	}
 	if calls := sender.calls(); calls != 1 {

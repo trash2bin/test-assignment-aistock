@@ -1,0 +1,24 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Остатки WB — синхронизация</title>
+  <link rel="stylesheet" href="/static/status.css">
+</head>
+<body data-reload-key="{{.ReloadKey}}" class="health-{{.Health}}">
+  <main class="page">
+    {{template "header" .}}
+    {{template "banners" .}}
+    <section class="cards">
+      {{template "lastpass" .}}
+      {{template "file" .}}
+      {{template "catalog" .}}
+      {{template "limiter" .}}
+    </section>
+    {{template "problems" .}}
+    {{template "footer" .}}
+  </main>
+  <script src="/static/status.js" defer></script>
+</body>
+</html>{{end}}

@@ -20,6 +20,7 @@ import (
 	"stocksync/internal/mapping"
 	"stocksync/internal/state"
 	"stocksync/internal/wbapi"
+	"stocksync/internal/web"
 )
 
 func main() {
@@ -119,7 +120,7 @@ func senderFor(cfg *config.Config, client *wbapi.Client, log *slog.Logger, dryRu
 	return delivery.NewWBSender(client, log, cfg.IsolationBudget)
 }
 
-// runSync поднимает наблюдателя за файлом и воркер проходов. Отправитель пока dry-run:
+// поднимает наблюдателя за файлом и воркер проходов. Отправитель пока dry-run:
 // реальная запись появится вместе с политикой повторов.
 func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store, dryRun bool) {
 	client := clientFor(cfg, log)
@@ -150,6 +151,17 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 		Ingest:            ingestOptions(cfg),
 	}, log, st, refresher, senderFor(cfg, client, log, dryRun), client)
 
+	webServer, err := web.NewServer(cfg.WebAddr, webOptions(ctx, cfg, log, st, runner, client, dryRun), st, log)
+	if err != nil {
+		log.Error("web ui is not available", "error", err)
+	} else {
+		go func() {
+			if err := webServer.Run(ctx); err != nil {
+				log.Error("web ui stopped", "error", err)
+			}
+		}()
+	}
+
 	watcher := &delivery.Watcher{
 		Path:          cfg.StocksPath,
 		WatchInterval: cfg.WatchInterval.D(),
@@ -167,6 +179,42 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 
 	signals <- delivery.SignalStart
 	<-ctx.Done()
+}
+
+func webOptions(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store,
+	runner *delivery.Runner, client *wbapi.Client, dryRun bool) web.Options {
+	return web.Options{
+		WarehouseID:   cfg.WarehouseID,
+		WarehouseName: warehouseName(ctx, client, cfg, log),
+		DryRun:        dryRun,
+		Confirmed:     cfg.Confirmed || st.Confirmed(),
+		StaleAfter:    cfg.StaleAfter.D(),
+		ZeroWait:      cfg.ZeroConfirmations,
+		ZeroScope:     cfg.ZeroScope,
+		StocksPath:    cfg.StocksPath,
+		Interval:      cfg.Interval.D(),
+		Runtime: web.Runtime{
+			QueueDepth:  func() int { return runner.Stats().QueueDepth },
+			AuthFailed:  func() bool { return runner.Stats().AuthFailed },
+			Limiter:     client.RateState,
+			PassStarted: func() time.Time { return runner.Stats().PassStarted },
+		},
+	}
+}
+
+// имя склада нужно только для страницы: без него интерфейс покажет один номер.
+func warehouseName(ctx context.Context, client *wbapi.Client, cfg *config.Config, log *slog.Logger) string {
+	warehouses, err := client.Warehouses(ctx)
+	if err != nil {
+		log.Debug("warehouse name is unavailable", "error", err)
+		return ""
+	}
+	for _, warehouse := range warehouses {
+		if warehouse.ID == cfg.WarehouseID {
+			return warehouse.Name
+		}
+	}
+	return ""
 }
 
 func clientFor(cfg *config.Config, log *slog.Logger) *wbapi.Client {
@@ -193,7 +241,7 @@ func ingestOptions(cfg *config.Config) ingest.Options {
 	}
 }
 
-// dumpCatalog — диагностика без записи в WB: проверяет доступ к каталогу и показывает,
+// диагностика без записи в WB: проверяет доступ к каталогу и показывает,
 // сколько баркодов выгрузки вообще может быть отправлено.
 func dumpCatalog(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store) error {
 	client := clientFor(cfg, log)
@@ -234,7 +282,7 @@ func dumpCatalog(ctx context.Context, cfg *config.Config, log *slog.Logger, st *
 	return nil
 }
 
-// checkWBAPI — будущее действие «Проверка» в интерфейсе: только чтение, ни одного PUT.
+// будущее действие «Проверка» в интерфейсе: только чтение, ни одного PUT.
 func checkWBAPI(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store) error {
 	client := clientFor(cfg, log)
 	failures := 0

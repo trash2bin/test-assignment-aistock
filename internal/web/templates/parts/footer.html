@@ -1,0 +1,8 @@
+{{define "footer"}}
+<footer class="footer">
+  <span>Обновлено <span data-field="generatedMsk">{{.GeneratedMSK}}</span> МСК</span>
+  <span class="dot">·</span>
+  <span>страница обновляется сама раз в 5 секунд</span>
+  {{if .Mode.DryRun}}<span class="badge badge-info">запись выключена</span>{{end}}
+</footer>
+{{end}}

@@ -1,0 +1,16 @@
+{{define "file"}}
+<article class="card">
+  <h2>Выгрузка</h2>
+  {{if .File.Exists}}
+  <p class="muted path">{{.File.Path}}</p>
+  <dl class="numbers">
+    <div><dt>изменён</dt><dd data-field="file.modifiedAt">{{.File.ModifiedAt}}</dd></div>
+    <div><dt>возраст</dt><dd data-field="file.ageMinutes" class="{{if .File.Stale}}bad{{end}}">{{.File.AgeMinutes}} мин</dd></div>
+    <div><dt>размер</dt><dd data-field="file.sizeText">{{.File.SizeText}}</dd></div>
+  </dl>
+  {{else}}
+  <p class="muted path">{{.File.Path}}</p>
+  <p class="hint bad">Файл не читается: {{.File.Error}}</p>
+  {{end}}
+</article>
+{{end}}

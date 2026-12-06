@@ -1,0 +1,13 @@
+{{define "limiter"}}
+<article class="card">
+  <h2>Лимитер WB</h2>
+  <dl class="numbers">
+    <div><dt>запросов в проходе</dt><dd data-field="limiter.requests">{{.Limiter.Requests}}</dd></div>
+    <div><dt>429 подряд</dt><dd data-field="limiter.consecutive429" class="{{if .Limiter.Consecutive429}}bad{{end}}">{{.Limiter.Consecutive429}}</dd></div>
+    <div><dt>пауза</dt><dd data-field="limiter.pausedForMs">{{if .Limiter.Paused}}{{.Limiter.PausedForMS}} мс{{else}}нет{{end}}</dd></div>
+    <div><dt>бан</dt><dd class="{{if .Limiter.Banned}}bad{{end}}">{{if .Limiter.Banned}}до {{.Limiter.BannedUntil}}{{else}}нет{{end}}</dd></div>
+    <div><dt>очередь</dt><dd data-field="queue.depth">{{.Queue.Depth}}</dd></div>
+  </dl>
+  <p class="hint">Остатки: {{.Counters.Positions}} позиций, подтверждено {{.Counters.Confirmed}}{{if .Counters.Terminal}}, отклонено WB {{.Counters.Terminal}}{{end}}.</p>
+</article>
+{{end}}

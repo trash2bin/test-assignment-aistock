@@ -1,0 +1,20 @@
+{{define "header"}}
+<header class="header">
+  <div class="header-main">
+    <h1>Синхронизация остатков</h1>
+    <p class="subtitle">
+      Склад {{.Warehouse.ID}}{{with .Warehouse.Name}} «{{.}}»{{end}}
+      <span class="dot">·</span> {{.Mode.Title}}
+    </p>
+  </div>
+  <div class="health health-{{.Health}}">
+    <span class="health-dot"></span>
+    <span class="health-text">
+      {{- if eq .Health "ok"}}в порядке
+      {{- else if eq .Health "info"}}работает
+      {{- else if eq .Health "warn"}}есть замечания
+      {{- else}}требует внимания{{end -}}
+    </span>
+  </div>
+</header>
+{{end}}

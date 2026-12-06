@@ -1,0 +1,28 @@
+{{define "problems"}}
+<section class="card">
+  <h2>Расхождения с WB</h2>
+  {{if .Problems}}
+  <p class="muted">Показаны первые {{len .Problems}} позиций: остаток не совпал или WB отказал.</p>
+  <table class="problems">
+    <thead>
+      <tr><th>chrtId</th><th>баркод</th><th>артикул</th><th>нужно</th><th>в WB</th><th>попыток</th><th>ошибка</th></tr>
+    </thead>
+    <tbody>
+      {{range .Problems}}
+      <tr>
+        <td class="mono">{{.ChrtID}}</td>
+        <td class="mono">{{.Barcode}}</td>
+        <td>{{.VendorCode}}</td>
+        <td>{{.Desired}}</td>
+        <td class="{{if ne .Sent .Desired}}bad{{end}}">{{.Sent}}</td>
+        <td>{{.Attempts}}</td>
+        <td>{{.Error}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p class="muted">Расхождений нет: всё, что отправлено, подтверждено чтением из WB.</p>
+  {{end}}
+</section>
+{{end}}

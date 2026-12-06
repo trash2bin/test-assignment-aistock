@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"stocksync/internal/ingest"
@@ -70,7 +71,8 @@ type Runner struct {
 	queue         *Queue
 	quota         *Quota
 	knownUnmapped map[string]struct{}
-	authFailed    bool
+	authFailed    atomic.Bool
+	passStarted   atomic.Int64
 }
 
 func NewRunner(opts Options, log *slog.Logger, store *state.Store, refresher *mapping.Refresher, sender Sender, verifier Verifier) *Runner {
@@ -87,6 +89,21 @@ func NewRunner(opts Options, log *slog.Logger, store *state.Store, refresher *ma
 	}
 }
 
+// срез для страницы статуса: очередь и остановка отправки живут только в памяти.
+func (r *Runner) Stats() Stats {
+	stats := Stats{QueueDepth: r.queue.Len(), AuthFailed: r.authFailed.Load()}
+	if nanos := r.passStarted.Load(); nanos != 0 {
+		stats.PassStarted = time.Unix(0, nanos)
+	}
+	return stats
+}
+
+type Stats struct {
+	QueueDepth  int
+	AuthFailed  bool
+	PassStarted time.Time
+}
+
 // выполняет проходы по сигналам наблюдателя, строго по одному.
 func (r *Runner) Run(ctx context.Context, signals <-chan Signal) {
 	for {
@@ -94,7 +111,7 @@ func (r *Runner) Run(ctx context.Context, signals <-chan Signal) {
 		case <-ctx.Done():
 			return
 		case signal := <-signals:
-			if r.authFailed {
+			if r.authFailed.Load() {
 				continue
 			}
 			r.Pass(ctx, string(signal))
@@ -105,7 +122,9 @@ func (r *Runner) Run(ctx context.Context, signals <-chan Signal) {
 func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 	started := time.Now()
 	pass = state.Pass{StartedAt: started.UTC(), Reason: reason, DryRun: r.opts.DryRun}
+	r.passStarted.Store(started.UnixNano())
 	defer func() {
+		r.passStarted.Store(0)
 		pass.FinishedAt = time.Now().UTC()
 		pass.DurationMS = time.Since(started).Milliseconds()
 		r.recordPass(pass)
@@ -148,6 +167,7 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 	}
 	r.rememberUnmapped(result.Unmapped)
 	pass.Unmapped = len(result.Unmapped)
+	pass.Conflicts = len(result.Conflicts)
 	if len(result.Conflicts) > 0 {
 		r.log.Warn("barcodes of one size disagree", "conflicts", len(result.Conflicts), "policy", r.opts.DuplicatePolicy)
 	}
@@ -231,7 +251,7 @@ func (r *Runner) drain(ctx context.Context, pass *state.Pass) {
 			return
 		}
 		r.sendBatch(ctx, items, pass)
-		if r.authFailed {
+		if r.authFailed.Load() {
 			return
 		}
 	}
@@ -248,7 +268,7 @@ func (r *Runner) sendBatch(ctx context.Context, items []*Item, pass *state.Pass)
 	if err != nil {
 		if apiErr, ok := wbapi.AsAPIError(err); ok && apiErr.IsAuth() {
 			r.log.Error("authorization failed, sending stopped until restart", "status", apiErr.Status)
-			r.authFailed = true
+			r.authFailed.Store(true)
 		} else {
 			r.log.Warn("batch failed, items requeued", "items", len(items), "error", err)
 		}

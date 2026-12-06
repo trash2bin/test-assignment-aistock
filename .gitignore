@@ -21,3 +21,6 @@ dist/
 .idea/
 .vscode/
 .pi/
+
+# скриншоты и снапшоты браузерных проверок
+.playwright-mcp/

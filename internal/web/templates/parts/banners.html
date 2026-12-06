@@ -1,0 +1,12 @@
+{{define "banners"}}
+{{if .Banners}}
+<section class="banners">
+  {{range .Banners}}
+  <div class="banner banner-{{.Level}}">
+    <strong>{{.Title}}</strong>
+    <span>{{.Text}}</span>
+  </div>
+  {{end}}
+</section>
+{{end}}
+{{end}}
