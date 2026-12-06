@@ -273,3 +273,26 @@ func TestDotEnvDoesNotOverrideEnvironment(t *testing.T) {
 		t.Fatalf("настоящее окружение главнее .env: %q", got)
 	}
 }
+
+// срок предупреждения об истечении токена настраивается, по умолчанию неделя.
+func TestTokenWarnDays(t *testing.T) {
+	t.Setenv("WB_TOKEN", "token")
+	t.Setenv("WB_WAREHOUSE_ID", "918681")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.TokenWarnDays != 7 {
+		t.Fatalf("по умолчанию TokenWarnDays = %d, ожидалось 7", cfg.TokenWarnDays)
+	}
+
+	t.Setenv("TOKEN_WARN_DAYS", "0")
+	cfg, err = Load("")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.TokenWarnDays != 0 {
+		t.Fatalf("TokenWarnDays = %d, ожидалось 0", cfg.TokenWarnDays)
+	}
+}

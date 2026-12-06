@@ -8,6 +8,11 @@
     <li class="attention-item attention-{{.Level}}">
       <strong>{{.Title}}</strong>
       <span class="attention-text">{{.Text}}</span>
+      {{with .Reasons}}
+      <ul class="reasons">
+        {{range .}}<li>{{.}}</li>{{end}}
+      </ul>
+      {{end}}
       {{with .Action}}<span class="attention-action">Что сделать: {{.}}</span>{{end}}
     </li>
     {{end}}
@@ -19,6 +24,11 @@
     <li class="note note-{{.Level}}">
       <strong>{{.Title}}</strong>
       <span class="attention-text">{{.Text}}</span>
+      {{with .Reasons}}
+      <ul class="reasons">
+        {{range .}}<li>{{.}}</li>{{end}}
+      </ul>
+      {{end}}
       {{with .Action}}<span class="attention-action">{{.}}</span>{{end}}
     </li>
     {{end}}

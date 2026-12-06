@@ -1044,3 +1044,58 @@ func TestFailedFullResyncIsRetried(t *testing.T) {
 		t.Fatalf("после упавшей сверки проход должен остаться полной сверкой: %+v", pass)
 	}
 }
+
+// состояние выгрузки сохраняется в проходе: страница выбирает фразу по нему.
+func TestPassRecordsExportState(t *testing.T) {
+	cases := []struct {
+		name string
+		csv  string
+		want string
+	}{
+		{"обычный файл", "2000000000001;5\n", state.ExportOK},
+		{"пустой файл", "", state.ExportEmpty},
+		{"только заголовок", "баркод;остаток\n", state.ExportEmpty},
+		{"мусор", "мусор;ерунда\nещё;строка\n", state.ExportUnreliable},
+	}
+
+	for _, tc := range cases {
+		runner, _, store, _ := testRunner(t, tc.csv, Options{})
+		runner.Pass(context.Background(), "interval")
+
+		pass := store.Snapshot().LastPass
+		if pass == nil {
+			t.Fatalf("%s: проход не сохранён", tc.name)
+		}
+		if pass.ExportState != tc.want {
+			t.Errorf("%s: состояние = %q, ожидалось %q", tc.name, pass.ExportState, tc.want)
+		}
+	}
+}
+
+func TestPassRecordsMissingExport(t *testing.T) {
+	runner, _, store, _ := testRunner(t, "2000000000001;5\n", Options{})
+	if err := os.Remove(runner.opts.StocksPath); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	runner.Pass(context.Background(), "interval")
+
+	if got := store.Snapshot().LastPass.ExportState; got != state.ExportMissing {
+		t.Fatalf("состояние = %q, ожидалось %q", got, state.ExportMissing)
+	}
+}
+
+func TestPassRecordsUnreadableExport(t *testing.T) {
+	runner, _, store, _ := testRunner(t, "2000000000001;5\n", Options{})
+	path := runner.opts.StocksPath
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	runner.Pass(context.Background(), "interval")
+
+	if got := store.Snapshot().LastPass.ExportState; got != state.ExportUnreadable {
+		t.Fatalf("состояние = %q, ожидалось %q", got, state.ExportUnreadable)
+	}
+}

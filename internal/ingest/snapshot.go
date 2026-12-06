@@ -23,6 +23,15 @@ const (
 	BarcodeSkipPass = "skip_pass"
 )
 
+// Состояние файла выгрузки. Страница называет причину словами, а доставка решает,
+// обнулять ли остатки: «файла нет» и «файл пуст» — разные сообщения человеку.
+const (
+	KindOK         = "ok"
+	KindMissing    = "missing"
+	KindEmpty      = "empty"
+	KindUnreliable = "unreliable"
+)
+
 // Уровни проблем в отчёте.
 const (
 	LevelWarn  = "warn"
@@ -98,6 +107,7 @@ type Position struct {
 // результат одного чтения выгрузки. Empty означает «данных нет или им нельзя верить»:
 // доставка в этом случае обнуляет остатки, а не оставляет старые. Ошибка чтения сюда не попадает.
 type Snapshot struct {
+	Kind        string     `json:"kind"`
 	Source      string     `json:"source"`
 	ReadAt      time.Time  `json:"readAt"`
 	ModTime     time.Time  `json:"modTime"`
@@ -167,6 +177,7 @@ func (s *Snapshot) Critical() bool {
 
 func newEmpty(source, reason string) *Snapshot {
 	s := &Snapshot{
+		Kind:        KindEmpty,
 		Source:      source,
 		ReadAt:      time.Now().UTC(),
 		Empty:       true,

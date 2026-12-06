@@ -2,7 +2,11 @@
 <section class="card">
   <h2>Расхождения с WB</h2>
   {{if .Problems}}
-  <p class="muted">Показаны первые {{len .Problems}} позиций: остаток не совпал или WB отказал.</p>
+  {{if gt .ProblemsTotal (len .Problems)}}
+  <p class="muted">Показаны первые {{len .Problems}} из {{.ProblemsTotal}}: остаток не совпал или WB отказал.</p>
+  {{else}}
+  <p class="muted">Всего {{.ProblemsTotal}}: остаток не совпал или WB отказал.</p>
+  {{end}}
   <table class="problems">
     <thead>
       <tr><th title="внутренний номер размера товара в Wildberries">chrtId</th><th>баркод</th><th>артикул</th><th>нужно</th><th>в WB</th><th>попыток</th><th>ошибка</th></tr>

@@ -12,11 +12,21 @@
     <div><dt>{{if .DryRun}}к отправке{{else}}отправлено{{end}}</dt><dd data-field="lastPass.sent">{{.Sent}}</dd></div>
     <div><dt title="{{if .DryRun}}в пробном режиме сервис ничего не отправлял, поэтому и сверять нечего{{else}}сервис перечитал остатки из WB и сверил с отправленным{{end}}">подтверждено чтением</dt><dd{{if not .DryRun}} data-field="lastPass.verified"{{end}}>{{if .DryRun}}—{{else}}{{.Verified}}{{end}}</dd></div>
     <div><dt>ошибок</dt><dd data-field="lastPass.failed" class="{{if .Failed}}bad{{end}}">{{.Failed}}</dd></div>
+    <div><dt title="сколько раз сервис повторил запрос, потому что WB не принял его с первого раза">повторов</dt><dd data-field="lastPass.retries">{{.Retries}}</dd></div>
     <div><dt title="отправлен остаток 0, чтобы товар не продавался">обнулено</dt><dd data-field="lastPass.zeroed" class="{{if .Zeroed}}bad{{end}}">{{.Zeroed}}</dd></div>
     <div><dt title="сколько запросов сервис сделал в Wildberries за проход">запросов</dt><dd data-field="lastPass.requests">{{.Requests}}</dd></div>
     <div><dt title="баркод есть в выгрузке, но такого товара нет в карточках WB">вне каталога WB</dt><dd data-field="lastPass.unmapped">{{.Unmapped}}</dd></div>
     <div><dt title="строки выгрузки, которые не удалось разобрать: они пропущены или посчитаны как 0">битых строк</dt><dd data-field="lastPass.badRows" class="{{if .BadRows}}bad{{end}}">{{.BadRows}}</dd></div>
+    {{if $.Counters.Terminal}}
+    <div><dt title="WB отказал так, что повторять бессмысленно: эти позиции не уйдут, пока не нажать «Повторить неуспешные»">окончательно отказано</dt><dd data-field="counters.terminal" class="bad">{{$.Counters.Terminal}}</dd></div>
+    {{end}}
   </dl>
+  {{with $.CardReasons}}
+  <div class="reasons-block">
+    <p class="reasons-title">Почему</p>
+    <ul class="reasons">{{range .}}<li>{{.}}</li>{{end}}</ul>
+  </div>
+  {{end}}
   {{with $.NextPassMSK}}<p class="hint">Следующий проход не позже <span data-field="nextPassMsk">{{.}}</span>.</p>{{end}}
   {{else}}
   <p class="muted">Проходов ещё не было: сервис только запустился.</p>

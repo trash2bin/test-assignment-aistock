@@ -71,6 +71,13 @@ func (a *Actions) Run(ctx context.Context, kind string) (string, []OpDetail, err
 func (a *Actions) check(ctx context.Context) (string, []OpDetail, error) {
 	report := a.Client.Check(ctx, a.WarehouseID, a.sample())
 
+	// срок токена нужен странице, чтобы предупредить заранее, а не в день отказов
+	if expiry, ok := wbapi.TokenExpiry(a.Client.Token()); ok {
+		if err := a.Store.SetTokenExpiresAt(expiry); err != nil {
+			a.Log.Warn("token expiry not saved", "error", err)
+		}
+	}
+
 	details := make([]OpDetail, 0, len(report.Items))
 	var failed []string
 	for _, item := range report.Items {

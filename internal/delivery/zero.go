@@ -43,7 +43,7 @@ func (r *Runner) unreliable(ctx context.Context, pass *state.Pass, why string) {
 func (r *Runner) zeroEverything(ctx context.Context, pass *state.Pass, why string) {
 	items, scope, err := r.zeroPlan(ctx, pass)
 	if err != nil {
-		pass.Warnings = append(pass.Warnings, "обнуление невозможно: "+err.Error())
+		pass.Warnings = append(pass.Warnings, "обнуление невозможно: не удалось получить список позиций")
 		r.log.Error("zeroing aborted", "scope", scope, "error", err)
 		return
 	}
@@ -146,6 +146,10 @@ func sortItems(items []wbapi.StockItem) {
 }
 
 // устаревшая выгрузка — это не повод обнулять склад: в файле лежат верные, просто старые остатки.
+// StaleReasonPrefix — с этих слов начинается причина «файл давно не менялся»: страница
+// показывает её баннером и в карточке не повторяет.
+const StaleReasonPrefix = "файл не менялся"
+
 func staleWarning(path string, after time.Duration) string {
 	if after <= 0 {
 		return ""
@@ -163,7 +167,7 @@ func staleWarning(path string, after time.Duration) string {
 	if age <= after {
 		return ""
 	}
-	return fmt.Sprintf("файл не менялся %s при пороге %s: остатки не обнуляются, но могут быть неактуальными",
+	return fmt.Sprintf(StaleReasonPrefix+" %s при пороге %s: остатки не обнуляются, но могут быть неактуальными",
 		humanAge(age), humanAge(after))
 }
 

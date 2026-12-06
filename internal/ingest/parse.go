@@ -22,12 +22,15 @@ func Parse(path string, opts Options) (*Snapshot, error) {
 	rf, err := readStable(path, opts.ReadAttempts)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return newEmpty(path, "файл выгрузки отсутствует"), nil
+		snap := newEmpty(path, "файл выгрузки отсутствует")
+		snap.Kind = KindMissing
+		return snap, nil
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
 
 	snap := &Snapshot{
+		Kind:      KindOK,
 		Source:    path,
 		ReadAt:    time.Now().UTC(),
 		ModTime:   rf.modTime,
@@ -40,6 +43,7 @@ func Parse(path string, opts Options) (*Snapshot, error) {
 
 	if rf.size == 0 {
 		snap.Empty = true
+		snap.Kind = KindEmpty
 		snap.EmptyReason = "файл выгрузки пуст"
 		snap.addProblem(0, LevelWarn, snap.EmptyReason)
 		return snap, nil
@@ -61,6 +65,7 @@ func Parse(path string, opts Options) (*Snapshot, error) {
 
 	if snap.Rows == 0 {
 		snap.Empty = true
+		snap.Kind = KindEmpty
 		snap.EmptyReason = "в выгрузке нет ни одной строки данных"
 		snap.addProblem(0, LevelWarn, snap.EmptyReason)
 		return snap, nil
@@ -70,6 +75,7 @@ func Parse(path string, opts Options) (*Snapshot, error) {
 	if snap.BadRatio > opts.MaxBadRatio {
 		snap.Reliable = false
 		snap.Empty = true
+		snap.Kind = KindUnreliable
 		snap.EmptyReason = fmt.Sprintf("некорректных строк %s при пороге %s", percent(snap.BadRatio), percent(opts.MaxBadRatio))
 		snap.addProblem(0, LevelError, snap.EmptyReason+": остатки будут обнулены")
 	}

@@ -3,13 +3,16 @@
 package web
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"stocksync/internal/delivery"
 	"stocksync/internal/state"
 	"stocksync/internal/wbapi"
 )
@@ -48,7 +51,9 @@ type Options struct {
 	// запись запрещена настройкой DRY_RUN=true: кнопка подтверждения не сработает
 	Locked          bool
 	VerifyAfterSend bool
-	Runtime         Runtime
+	// TokenWarnDays — за сколько дней до истечения токена предупреждать; 0 отключает
+	TokenWarnDays int
+	Runtime       Runtime
 }
 
 type Status struct {
@@ -62,13 +67,15 @@ type Status struct {
 	Mode      Mode      `json:"mode"`
 	File      File      `json:"file"`
 	LastPass  *Pass     `json:"lastPass,omitempty"`
-	Catalog   Catalog   `json:"catalog"`
-	Limiter   Limiter   `json:"limiter"`
-	Queue     Queue     `json:"queue"`
-	Pass      Running   `json:"pass"`
-	Ops       []Op      `json:"ops"`
-	Summary   Summary   `json:"summary"`
-	CanAct    bool      `json:"canAct"`
+	// Token — срок действия токена, если он известен из последней проверки
+	Token   Token   `json:"token,omitempty"`
+	Catalog Catalog `json:"catalog"`
+	Limiter Limiter `json:"limiter"`
+	Queue   Queue   `json:"queue"`
+	Pass    Running `json:"pass"`
+	Ops     []Op    `json:"ops"`
+	Summary Summary `json:"summary"`
+	CanAct  bool    `json:"canAct"`
 	// проверка чтением выключена: текст про «подтверждено» был бы неправдой
 	NoVerify       bool     `json:"noVerify,omitempty"`
 	NoVerifyReason string   `json:"noVerifyReason,omitempty"`
@@ -78,7 +85,11 @@ type Status struct {
 	Attention []Banner  `json:"attention"`
 	Notes     []Banner  `json:"notes"`
 	Problems  []Problem `json:"problems"`
-	Counters  Counters  `json:"counters"`
+	// ProblemsTotal — сколько расхождений всего: таблица показывает не больше maxProblems
+	ProblemsTotal int `json:"problemsTotal"`
+	// CardReasons — причины прохода для карточки; пусто, если они уже в «Требует внимания»
+	CardReasons []string `json:"cardReasons,omitempty"`
+	Counters    Counters `json:"counters"`
 }
 
 type Warehouse struct {
@@ -102,35 +113,45 @@ type File struct {
 	SizeBytes  int64  `json:"sizeBytes"`
 	SizeText   string `json:"sizeText"`
 	Stale      bool   `json:"stale"`
+	Empty      bool   `json:"empty,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
 
 type Pass struct {
-	Reason     string   `json:"reason"`
-	ReasonText string   `json:"reasonText"`
-	Duration   string   `json:"duration"`
-	StartedAt  string   `json:"startedAt"`
-	FinishedAt string   `json:"finishedAt,omitempty"`
-	DurationMS int64    `json:"durationMs"`
-	Changed    int      `json:"changed"`
-	Sent       int      `json:"sent"`
-	Failed     int      `json:"failed"`
-	Verified   int      `json:"verified"`
-	Zeroed     int      `json:"zeroed"`
-	Unmapped   int      `json:"unmapped"`
-	Conflicts  int      `json:"conflicts"`
-	BadRows    int      `json:"badRows"`
-	Requests   int      `json:"requests"`
-	Retries    int      `json:"retries"`
-	DryRun     bool     `json:"dryRun"`
-	Warnings   []string `json:"warnings,omitempty"`
+	Reason     string `json:"reason"`
+	ReasonText string `json:"reasonText"`
+	Duration   string `json:"duration"`
+	StartedAt  string `json:"startedAt"`
+	FinishedAt string `json:"finishedAt,omitempty"`
+	DurationMS int64  `json:"durationMs"`
+	Changed    int    `json:"changed"`
+	Sent       int    `json:"sent"`
+	Failed     int    `json:"failed"`
+	Verified   int    `json:"verified"`
+	Zeroed     int    `json:"zeroed"`
+	Unmapped   int    `json:"unmapped"`
+	Conflicts  int    `json:"conflicts"`
+	BadRows    int    `json:"badRows"`
+	Requests   int    `json:"requests"`
+	Retries    int    `json:"retries"`
+	// ExportState — состояние выгрузки; по нему выбирается фраза в сводке
+	ExportState string   `json:"exportState,omitempty"`
+	DryRun      bool     `json:"dryRun"`
+	Warnings    []string `json:"warnings,omitempty"`
 
 	Problems         []RowProblem `json:"problems,omitempty"`
 	ProblemsOmitted  int          `json:"problemsOmitted,omitempty"`
 	UnmappedBarcodes []string     `json:"unmappedBarcodes,omitempty"`
 }
 
-// RowProblem — проблемная строка выгрузки в том виде, в каком её показывает страница.
+// срок действия токена на странице: истечение видно заранее, а не по 401.
+type Token struct {
+	ExpiresAt string `json:"expiresAt,omitempty"`
+	DaysLeft  int    `json:"daysLeft,omitempty"`
+	Warn      bool   `json:"warn,omitempty"`
+}
+
+// проблемная строка выгрузки в том виде, в каком её показывает страница.
 type RowProblem struct {
 	Line   int    `json:"line"`
 	Level  string `json:"level"`
@@ -179,6 +200,8 @@ type Banner struct {
 	Level string `json:"level"`
 	Title string `json:"title"`
 	Text  string `json:"text"`
+	// Reasons — то, что сервис уже сформулировал про этот проход: пустой файл, ожидание обнуления
+	Reasons []string `json:"reasons,omitempty"`
 	// что человеку сделать: замечание без действия только пугает
 	Action string `json:"action,omitempty"`
 	// признак для фильтрации: пояснение про режим уже есть рядом с кнопками
@@ -214,11 +237,13 @@ func Build(now time.Time, opts Options, snap state.State) Status {
 		LastPass:     buildPass(snap.LastPass),
 		Catalog:      buildCatalog(snap, now),
 		Counters:     buildCounters(snap),
-		Problems:     buildProblems(snap),
-		Limiter:      buildLimiter(opts, snap.LastPass),
-		Queue:        buildQueue(opts),
-		Pass:         buildRunning(opts, now),
+
+		Limiter: buildLimiter(opts, snap.LastPass),
+		Queue:   buildQueue(opts),
+		Pass:    buildRunning(opts, now),
+		Token:   buildToken(opts, snap, now),
 	}
+	status.Problems, status.ProblemsTotal = buildProblems(snap)
 	status.NextPassMSK = nextPass(opts, snap.LastPass)
 	// в пробном режиме чтения тоже не было: обещать подтверждение нельзя
 	status.NoVerify = !opts.VerifyAfterSend || opts.DryRun
@@ -229,6 +254,7 @@ func Build(now time.Time, opts Options, snap state.State) Status {
 	status.Banners = buildBanners(opts, snap, status)
 	status.Health = worstLevel(status.Banners)
 	status.Summary = buildSummary(snap, status)
+	status.CardReasons = reasonsForCard(status)
 	for _, banner := range status.Banners {
 		if banner.Level == levelInfo {
 			status.Notes = append(status.Notes, banner)
@@ -243,15 +269,17 @@ func Build(now time.Time, opts Options, snap state.State) Status {
 // главный ответ страницы: одной фразой, что сейчас с остатками.
 func buildSummary(snap state.State, status Status) Summary {
 	summary := Summary{State: status.Health}
-	switch {
+	switch headline := exportHeadline(status, snap); {
 	case status.Pass.Stuck:
 		summary.Headline = "Проход завис, отправка остатков стоит"
+	case status.Pass.InProgress:
+		summary.Headline = "Идёт проход: остатки обновляются"
+		summary.Detail = "начался в " + status.Pass.StartedAt + " · " + summaryDetail(snap, status)
+		return summary
 	case status.Queue.AuthStuck:
 		summary.Headline = "Отправка остановлена: Wildberries не принял токен"
-	case !status.File.Exists:
-		summary.Headline = "Файла выгрузки нет"
-	case snap.UnreliableStreak > 0:
-		summary.Headline = "Выгрузке нельзя верить: строки читаются с ошибками"
+	case headline != "":
+		summary.Headline = headline
 	case status.File.Stale:
 		summary.Headline = "Выгрузка не обновляется: остатки могут быть неверными"
 	case status.Mode.DryRun:
@@ -272,6 +300,30 @@ func buildSummary(snap state.State, status Status) Summary {
 }
 
 // вторая строка ответа: сколько позиций, когда был проход и свежий ли файл.
+// фраза про выгрузку выбирается по состоянию из прохода: пустой файл, отсутствующий и испорченный
+// нельзя описывать одной фразой — человек пойдёт искать не то, чего нет.
+func exportHeadline(status Status, snap state.State) string {
+	if !status.File.Exists {
+		return "Файла выгрузки нет"
+	}
+	if status.LastPass != nil {
+		switch status.LastPass.ExportState {
+		case state.ExportMissing:
+			return "Файла выгрузки нет"
+		case state.ExportEmpty:
+			return "Файл выгрузки пуст"
+		case state.ExportUnreadable:
+			return "Файл выгрузки не читается"
+		case state.ExportUnreliable:
+			return "Выгрузке нельзя верить: битых строк больше порога"
+		}
+	}
+	if snap.UnreliableStreak > 0 {
+		return "Выгрузке нельзя верить: строки читаются с ошибками"
+	}
+	return ""
+}
+
 func summaryDetail(snap state.State, status Status) string {
 	parts := make([]string, 0, 3)
 	positions := len(snap.Items)
@@ -287,6 +339,8 @@ func summaryDetail(snap state.State, status Status) string {
 	}
 	if !status.File.Exists {
 		parts = append(parts, "файла нет")
+	} else if status.File.Empty {
+		parts = append(parts, "файл пуст")
 	} else if status.File.Stale {
 		parts = append(parts, "файл не обновлялся "+humanMinutes(status.File.AgeMinutes))
 	} else {
@@ -384,7 +438,7 @@ func buildFile(opts Options, now time.Time) File {
 	file := File{Path: opts.StocksPath}
 	info, err := os.Stat(opts.StocksPath)
 	if err != nil {
-		file.Error = err.Error()
+		file.Error = describeFileError(err)
 		return file
 	}
 	if info.IsDir() {
@@ -398,6 +452,7 @@ func buildFile(opts Options, now time.Time) File {
 	file.AgeText = humanMinutes(file.AgeMinutes)
 	file.SizeBytes = info.Size()
 	file.SizeText = humanBytes(info.Size())
+	file.Empty = info.Size() == 0
 	file.Stale = opts.StaleAfter > 0 && now.Sub(info.ModTime()) > opts.StaleAfter
 	return file
 }
@@ -423,6 +478,7 @@ func buildPass(pass *state.Pass) *Pass {
 		BadRows:          pass.BadRows,
 		Requests:         pass.Requests,
 		Retries:          pass.Retries,
+		ExportState:      pass.ExportState,
 		DryRun:           pass.DryRun,
 		Warnings:         pass.Warnings,
 		Problems:         problems(pass.Problems),
@@ -505,6 +561,18 @@ func buildLimiter(opts Options, pass *state.Pass) Limiter {
 
 // проход, который идёт заметно дольше обычного, считается зависшим: иначе
 // «ничего не отправляется» выглядит как «нечего отправлять».
+// срок токена показывается только когда он известен: выдуманное предупреждение хуже молчания.
+func buildToken(opts Options, snap state.State, now time.Time) Token {
+	if snap.TokenExpiresAt.IsZero() {
+		return Token{}
+	}
+	token := Token{ExpiresAt: formatMSK(snap.TokenExpiresAt)}
+	left := snap.TokenExpiresAt.Sub(now)
+	token.DaysLeft = int(left.Hours() / 24)
+	token.Warn = opts.TokenWarnDays > 0 && left <= time.Duration(opts.TokenWarnDays)*24*time.Hour
+	return token
+}
+
 func buildRunning(opts Options, now time.Time) Running {
 	if opts.Runtime.PassStarted == nil {
 		return Running{}
@@ -539,7 +607,9 @@ func buildQueue(opts Options) Queue {
 }
 
 // позиции, которые разошлись с WB: терминальный отказ, ошибка или неподтверждённое значение.
-func buildProblems(snap state.State) []Problem {
+// собирает таблицу расхождений и полное число строк до обрезки: без него «первые 200»
+// читается как «всего 200».
+func buildProblems(snap state.State) ([]Problem, int) {
 	problems := make([]Problem, 0, len(snap.Items))
 	for _, item := range snap.Items {
 		if !item.Terminal && item.LastError == "" && (item.SentAt.IsZero() || item.Sent == item.Desired) {
@@ -557,10 +627,11 @@ func buildProblems(snap state.State) []Problem {
 		})
 	}
 	sort.Slice(problems, func(i, j int) bool { return problems[i].ChrtID < problems[j].ChrtID })
-	if len(problems) > maxProblems {
+	total := len(problems)
+	if total > maxProblems {
 		problems = problems[:maxProblems]
 	}
-	return problems
+	return problems, total
 }
 
 // баннеры отвечают на вопрос «что сейчас не так»; порядок — от самого опасного.
@@ -579,19 +650,24 @@ func buildBanners(opts Options, snap state.State, status Status) []Banner {
 			Text:   "WB отклонил токен (401/403). Остатки не отправляются до перезапуска с рабочим токеном.",
 			Action: "Проверьте токен в .env и перезапустите сервис."})
 	}
-	if snap.UnreliableStreak > 0 {
+	// без файла замечание о недостоверном содержимом бессмысленно: проверять нечего
+	if snap.UnreliableStreak > 0 && status.File.Exists {
+		title, action := exportBanner(status)
 		banners = append(banners, Banner{Level: levelError,
-			Title:  "Выгрузке нельзя верить",
-			Text:   describeStreak(snap.UnreliableStreak, opts.ZeroWait),
-			Action: "Проверьте файл выгрузки: он читается с ошибками. Подробности в отчёте по выгрузке."})
+			Title:   title,
+			Text:    streakText(status, snap, opts),
+			Reasons: passReasons(status),
+			Action:  action})
 	}
 	if last := snap.LastPass; last != nil && last.Zeroed > 0 {
 		banners = append(banners, Banner{Level: levelError,
-			Title:  "Остатки обнулены",
-			Text:   describeZeroed(last.Zeroed, opts.ZeroScope, last.DryRun),
-			Action: "Проверьте, что файл выгрузки на месте и не пустой: нули уходят, когда товара нет в файле."})
+			Title:   "Остатки обнулены",
+			Text:    describeZeroed(last.Zeroed, opts.ZeroScope, last.DryRun),
+			Reasons: passReasons(status),
+			Action:  "Проверьте, что файл выгрузки на месте и не пустой: нули уходят, когда товара нет в файле."})
 	}
-	if status.File.Stale {
+	// пустой или нечитаемый файл уже объясняет, почему остатков нет: «не обновляется» тут шум
+	if status.File.Stale && exportUsable(status) {
 		banners = append(banners, Banner{Level: levelWarn,
 			Title:  "Выгрузка не обновляется",
 			Text:   describeStale(status.File.AgeMinutes, opts.StaleAfter),
@@ -599,9 +675,10 @@ func buildBanners(opts Options, snap state.State, status Status) []Banner {
 	}
 	if !status.File.Exists {
 		banners = append(banners, Banner{Level: levelError,
-			Title:  "Файла выгрузки нет",
-			Text:   "Сервис не может прочитать " + opts.StocksPath + ": " + status.File.Error,
-			Action: "Положите файл по этому пути. Пока файла нет, остатки обнуляются, чтобы не продать лишнее."})
+			Title:   "Файла выгрузки нет",
+			Text:    "Сервис не может прочитать " + opts.StocksPath + ": " + status.File.Error + ".",
+			Reasons: passReasons(status),
+			Action:  "Положите файл по этому пути. Пока файла нет, остатки обнуляются, чтобы не продать лишнее."})
 	}
 	switch {
 	case status.Mode.DryRun && status.Mode.Locked:
@@ -621,6 +698,12 @@ func buildBanners(opts Options, snap state.State, status Status) []Banner {
 			Title:  "Первый запуск не подтверждён",
 			Text:   "Отправка заблокирована до подтверждения (FIRST_RUN_CONFIRM).",
 			Action: "Нажмите «Включить запись в WB», когда посмотрите план."})
+	}
+	if status.Token.Warn {
+		banners = append(banners, Banner{Level: levelWarn,
+			Title:  "Срок токена заканчивается",
+			Text:   describeToken(status.Token),
+			Action: "Выпустите новый токен в кабинете WB, положите его в .env и перезапустите сервис."})
 	}
 	if status.Catalog.Unmapped > 0 {
 		banners = append(banners, Banner{Level: levelInfo,
@@ -704,12 +787,115 @@ func describeStreak(streak, wait int) string {
 		zeroWaitText(wait) + ". Остатки не изменены до подтверждения."
 }
 
+// режим обнуления словами: значение настройки на странице читать некому.
+func zeroScopeText(scope string) string {
+	switch scope {
+	case "last_known":
+		return "по последним известным остаткам"
+	case "warehouse":
+		return "по складу WB"
+	default:
+		return "по каталогу WB"
+	}
+}
+
 func describeZeroed(count int, scope string, dryRun bool) string {
-	text := "Обнулено позиций: " + strconv.Itoa(count) + " (режим " + scope + ")."
+	text := "Обнулено позиций: " + strconv.Itoa(count) + " (" + zeroScopeText(scope) + ")."
 	if dryRun {
 		return text + " Это был пробный режим: в Wildberries ничего не ушло."
 	}
 	return text + " Проверьте выгрузку складской программы."
+}
+
+// ошибки файловой системы по-русски: английский текст ОС в интерфейсе читать некому,
+// а подробности всё равно уходят в лог.
+func describeFileError(err error) string {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "файла нет по этому пути"
+	case errors.Is(err, fs.ErrPermission):
+		return "нет прав на чтение файла"
+	default:
+		return "файл не читается, подробности в логе"
+	}
+}
+
+// причины уже названы списком: в тексте замечания повторять их и порог обнуления незачем.
+func streakText(status Status, snap state.State, opts Options) string {
+	if len(passReasons(status)) > 0 {
+		return "Остатки не изменены: ждём, когда выгрузка станет пригодной."
+	}
+	return describeStreak(snap.UnreliableStreak, opts.ZeroWait)
+}
+
+// файл вообще пригоден к разбору: про пустой и нечитаемый «не обновляется» говорить незачем.
+func exportUsable(status Status) bool {
+	if status.LastPass == nil {
+		return true
+	}
+	switch status.LastPass.ExportState {
+	case state.ExportMissing, state.ExportEmpty, state.ExportUnreadable:
+		return false
+	}
+	return true
+}
+
+// заголовок и совет для замечания о выгрузке: пустой файл и файл из мусора требуют разных действий.
+func exportBanner(status Status) (string, string) {
+	export := ""
+	if status.LastPass != nil {
+		export = status.LastPass.ExportState
+	}
+	switch export {
+	case state.ExportEmpty:
+		return "Файл выгрузки пуст",
+			"Проверьте складскую программу: файл есть, но в нём нет строк с остатками."
+	case state.ExportUnreadable:
+		return "Файл выгрузки не читается",
+			"Проверьте права на файл и что его не держит открытым другая программа."
+	}
+	return "Выгрузке нельзя верить",
+		"Проверьте файл выгрузки: битых строк больше допустимого. Подробности в отчёте по выгрузке."
+}
+
+// причины прохода показываются один раз: если их уже несёт замечание, карточка молчит.
+// Про устаревший файл отдельно говорит баннер свежести, поэтому эта причина сюда не попадает.
+func reasonsForCard(status Status) []string {
+	reasons := passReasons(status)
+	for _, banner := range status.Banners {
+		if len(banner.Reasons) > 0 {
+			return nil
+		}
+	}
+	if !status.File.Stale {
+		return reasons
+	}
+	kept := make([]string, 0, len(reasons))
+	for _, reason := range reasons {
+		if strings.HasPrefix(reason, delivery.StaleReasonPrefix) {
+			continue
+		}
+		kept = append(kept, reason)
+	}
+	return kept
+}
+
+// причины последнего прохода: их формулирует разбор и доставка, страница показывает как есть.
+func passReasons(status Status) []string {
+	if status.LastPass == nil {
+		return nil
+	}
+	return status.LastPass.Warnings
+}
+
+// предупреждение об истечении токена: срок называем словами, «осталось 6 дней» читается быстрее даты.
+func describeToken(token Token) string {
+	if token.DaysLeft <= 0 {
+		return "Токен действует до " + token.ExpiresAt + " — это сегодня или уже прошло."
+	}
+	return "Токен действует до " + token.ExpiresAt + " (осталось " +
+		strconv.Itoa(token.DaysLeft) + " " + plural(token.DaysLeft, "день", "дня", "дней") +
+		"). После этого остатки перестанут отправляться."
 }
 
 func describeStale(ageMinutes int, after time.Duration) string {

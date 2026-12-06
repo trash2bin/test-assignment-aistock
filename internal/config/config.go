@@ -90,6 +90,7 @@ type Config struct {
 	RetryInterval      Duration `json:"retry_interval"`
 	FullResyncInterval Duration `json:"full_resync_interval"`
 	AuthRetryInterval  Duration `json:"auth_retry_interval"`
+	TokenWarnDays      int      `json:"token_warn_days"`
 	CatalogTTL         Duration `json:"catalog_ttl"`
 	BatchSize          int      `json:"batch_size"`
 	SmallDelta         int      `json:"small_delta"`
@@ -148,6 +149,7 @@ func Defaults() *Config {
 		SendMode:           SendAuto,
 		ZeroScope:          ZeroCatalog,
 		ZeroConfirmations:  2,
+		TokenWarnDays:      7,
 
 		DuplicatePolicy:      DupMin,
 		InvalidAmountPolicy:  AmountZero,
@@ -298,6 +300,7 @@ var envBindings = []struct {
 	{"RETRY_INTERVAL", setDur(func(c *Config) *Duration { return &c.RetryInterval })},
 	{"FULL_RESYNC_INTERVAL", setDur(func(c *Config) *Duration { return &c.FullResyncInterval })},
 	{"AUTH_RETRY_INTERVAL", setDur(func(c *Config) *Duration { return &c.AuthRetryInterval })},
+	{"TOKEN_WARN_DAYS", setInt(func(c *Config) *int { return &c.TokenWarnDays })},
 	{"CATALOG_TTL", setDur(func(c *Config) *Duration { return &c.CatalogTTL })},
 	{"BATCH_SIZE", setInt(func(c *Config) *int { return &c.BatchSize })},
 	{"SMALL_DELTA", setInt(func(c *Config) *int { return &c.SmallDelta })},

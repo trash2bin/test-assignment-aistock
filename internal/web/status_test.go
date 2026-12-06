@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"stocksync/internal/delivery"
 	"stocksync/internal/state"
 )
 
@@ -614,5 +616,282 @@ func TestPageHasFavicon(t *testing.T) {
 	}
 	if ct := response.Header.Get("Content-Type"); !strings.Contains(ct, "image/svg") {
 		t.Fatalf("неожиданный Content-Type иконки: %q", ct)
+	}
+}
+
+// пустой файл и файл из мусора — разные сообщения: искать надо разное.
+func TestSummaryNamesExportState(t *testing.T) {
+	cases := map[string]string{
+		state.ExportMissing:    "Файла выгрузки нет",
+		state.ExportEmpty:      "Файл выгрузки пуст",
+		state.ExportUnreadable: "Файл выгрузки не читается",
+		state.ExportUnreliable: "Выгрузке нельзя верить",
+	}
+
+	for export, want := range cases {
+		opts := testOptions(t)
+		status := Build(time.Now(), opts, state.State{
+			UnreliableStreak: 1,
+			LastPass:         &state.Pass{StartedAt: time.Now(), ExportState: export},
+		})
+
+		if !strings.Contains(status.Summary.Headline, want) {
+			t.Errorf("%s: сводка = %q, ожидалось %q", export, status.Summary.Headline, want)
+		}
+		if strings.Contains(status.Summary.Headline, "строки читаются с ошибками") && export != state.ExportUnreliable {
+			t.Errorf("%s: сводка говорит про ошибки в строках: %q", export, status.Summary.Headline)
+		}
+	}
+}
+
+// причины прохода видны человеку, а не только в JSON.
+func TestPageShowsPassReasons(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	handler := testServer(t, opts, state.State{
+		UnreliableStreak: 1,
+		LastPass: &state.Pass{StartedAt: time.Now(), ExportState: state.ExportEmpty,
+			Warnings: []string{"файл выгрузки пуст", "обнуление ждёт подтверждения: 1 из 2"}},
+	})
+
+	body := readBody(t, get(t, handler, "/"))
+	for _, want := range []string{"файл выгрузки пуст", "обнуление ждёт подтверждения: 1 из 2"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("на странице нет причины %q", want)
+		}
+	}
+}
+
+// одна и та же причина не показывается дважды: в замечании и в карточке.
+func TestReasonsAreNotRepeatedInCard(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	status := Build(time.Now(), opts, state.State{
+		UnreliableStreak: 1,
+		LastPass: &state.Pass{StartedAt: time.Now(), ExportState: state.ExportEmpty,
+			Warnings: []string{"файл выгрузки пуст"}},
+	})
+
+	if len(status.CardReasons) != 0 {
+		t.Fatalf("причина повторяется в карточке: %v", status.CardReasons)
+	}
+	if len(status.Attention) == 0 || len(status.Attention[0].Reasons) == 0 {
+		t.Fatal("причина должна быть в замечании")
+	}
+}
+
+func TestReasonsStayInCardWhenNothingNeedsAttention(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	status := Build(time.Now(), opts, state.State{
+		LastPass: &state.Pass{StartedAt: time.Now(), ExportState: state.ExportOK,
+			Warnings: []string{"файл изменился во время чтения: проход отложен"}},
+	})
+
+	if len(status.CardReasons) != 1 {
+		t.Fatalf("причина потерялась: %v", status.CardReasons)
+	}
+}
+
+// без файла замечание о недостоверном содержимом бессмысленно.
+func TestMissingFileGivesOneNote(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	opts.StocksPath = filepath.Join(t.TempDir(), "нет-такого.csv")
+	status := Build(time.Now(), opts, state.State{
+		UnreliableStreak: 1,
+		LastPass:         &state.Pass{StartedAt: time.Now(), ExportState: state.ExportMissing},
+	})
+
+	if len(status.Attention) != 1 {
+		t.Fatalf("замечаний = %d, ожидалось 1: %+v", len(status.Attention), status.Attention)
+	}
+	if status.Attention[0].Title != "Файла выгрузки нет" {
+		t.Fatalf("замечание = %q", status.Attention[0].Title)
+	}
+}
+
+// английский текст ОС в интерфейсе читать некому.
+func TestFileErrorIsRussian(t *testing.T) {
+	opts := testOptions(t)
+	opts.StocksPath = filepath.Join(t.TempDir(), "нет-такого.csv")
+
+	status := Build(time.Now(), opts, state.State{})
+	if strings.Contains(status.File.Error, "no such file") {
+		t.Fatalf("английская ошибка на странице: %q", status.File.Error)
+	}
+	if status.File.Error != "файла нет по этому пути" {
+		t.Fatalf("ошибка = %q", status.File.Error)
+	}
+}
+
+// повторы — единственное место, где видно выполнение «повторять, пока не пройдёт».
+func TestPageShowsRetriesAndTerminal(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	handler := testServer(t, opts, state.State{
+		LastPass: &state.Pass{StartedAt: time.Now(), ExportState: state.ExportOK, Retries: 3},
+		Items: map[string]*state.Item{
+			"101": {ChrtID: 101, Barcode: "2000000000001", Desired: 5, Terminal: true, Attempts: 4},
+		},
+	})
+
+	body := readBody(t, get(t, handler, "/"))
+	for _, want := range []string{"повторов", "окончательно отказано"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("на странице нет %q", want)
+		}
+	}
+}
+
+func TestPageHidesTerminalWhenThereAreNone(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	handler := testServer(t, opts, state.State{
+		LastPass: &state.Pass{StartedAt: time.Now(), ExportState: state.ExportOK},
+	})
+
+	body := readBody(t, get(t, handler, "/"))
+	if strings.Contains(body, "окончательно отказано") {
+		t.Fatal("строка про окончательные отказы не должна появляться, когда их нет")
+	}
+}
+
+// «первые 200» без полного числа читается как «всего 200».
+func TestProblemsShowTotal(t *testing.T) {
+	items := map[string]*state.Item{}
+	for i := 0; i < maxProblems+50; i++ {
+		id := int64(1000 + i)
+		items[strconv.FormatInt(id, 10)] = &state.Item{
+			ChrtID: id, Barcode: "2000000000001", Desired: 5, Attempts: 2, LastError: "NotFound",
+		}
+	}
+	opts := testOptions(t)
+	opts.DryRun = true
+	handler := testServer(t, opts, state.State{Items: items})
+
+	body := readBody(t, get(t, handler, "/"))
+	want := "из " + strconv.Itoa(maxProblems+50)
+	if !strings.Contains(body, want) {
+		t.Fatalf("нет полного числа расхождений %q", want)
+	}
+}
+
+func TestProblemsDoNotMentionTruncationWhenAllShown(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	handler := testServer(t, opts, state.State{Items: map[string]*state.Item{
+		"101": {ChrtID: 101, Barcode: "2000000000001", Desired: 5, Attempts: 2, LastError: "NotFound"},
+	}})
+
+	body := readBody(t, get(t, handler, "/"))
+	if strings.Contains(body, "Показаны первые") {
+		t.Fatal("фраза про обрезку не должна появляться, когда показаны все")
+	}
+}
+
+// значение настройки на странице читать некому.
+func TestZeroScopeIsSpelledOut(t *testing.T) {
+	for scope, want := range map[string]string{
+		"catalog":    "по каталогу WB",
+		"last_known": "по последним известным остаткам",
+		"warehouse":  "по складу WB",
+	} {
+		text := describeZeroed(12, scope, false)
+		if !strings.Contains(text, want) {
+			t.Errorf("%s: текст = %q, ожидалось %q", scope, text, want)
+		}
+		if strings.Contains(text, "режим "+scope) {
+			t.Errorf("%s: на странице осталось значение настройки: %q", scope, text)
+		}
+	}
+}
+
+// идущий проход — это событие, о котором человек должен знать.
+func TestSummaryTellsAboutRunningPass(t *testing.T) {
+	opts := testOptions(t)
+	opts.Runtime.PassStarted = func() time.Time { return time.Now().Add(-10 * time.Second) }
+
+	status := Build(time.Now(), opts, state.State{})
+	if !strings.Contains(status.Summary.Headline, "Идёт проход") {
+		t.Fatalf("сводка = %q", status.Summary.Headline)
+	}
+	if !strings.Contains(status.Summary.Detail, "начался в") {
+		t.Fatalf("в сводке нет времени начала: %q", status.Summary.Detail)
+	}
+}
+
+func TestScheduledPassBlocksActions(t *testing.T) {
+	opts := testOptions(t)
+	opts.Runtime.PassStarted = func() time.Time { return time.Now() }
+	handler := testServerWithActions(t, opts, state.State{})
+
+	body := readBody(t, get(t, handler, "/"))
+	if !strings.Contains(body, "busy") {
+		t.Fatal("страница должна быть занята, пока идёт плановый проход")
+	}
+}
+
+func TestTokenWarning(t *testing.T) {
+	opts := testOptions(t)
+	opts.TokenWarnDays = 7
+	now := time.Now()
+
+	cases := []struct {
+		name   string
+		expiry time.Time
+		warn   bool
+	}{
+		{"скоро", now.Add(6 * 24 * time.Hour), true},
+		{"далеко", now.Add(30 * 24 * time.Hour), false},
+		{"неизвестно", time.Time{}, false},
+	}
+	for _, tc := range cases {
+		status := Build(now, opts, state.State{TokenExpiresAt: tc.expiry})
+		if status.Token.Warn != tc.warn {
+			t.Errorf("%s: warn = %v, ожидалось %v", tc.name, status.Token.Warn, tc.warn)
+		}
+	}
+
+	opts.TokenWarnDays = 0
+	status := Build(now, opts, state.State{TokenExpiresAt: now.Add(24 * time.Hour)})
+	if status.Token.Warn {
+		t.Error("TOKEN_WARN_DAYS=0 должен отключать предупреждение")
+	}
+}
+
+// пустой файл сам объясняет, почему остатков нет: «не обновляется» рядом с ним — шум.
+func TestStaleFileIsQuietWhenExportIsUnusable(t *testing.T) {
+	opts := testOptions(t)
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(opts.StocksPath, old, old); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	status := Build(time.Now(), opts, state.State{
+		LastPass: &state.Pass{StartedAt: time.Now(), ExportState: state.ExportEmpty},
+	})
+
+	for _, banner := range status.Banners {
+		if banner.Title == "Выгрузка не обновляется" {
+			t.Fatal("про пустой файл нечего говорить, что он не обновляется")
+		}
+	}
+}
+
+// про устаревший файл уже сказано баннером: в карточке та же фраза не повторяется.
+func TestStaleReasonIsNotRepeatedInCard(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(opts.StocksPath, old, old); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	status := Build(time.Now(), opts, state.State{
+		LastPass: &state.Pass{StartedAt: time.Now(), ExportState: state.ExportOK,
+			Warnings: []string{delivery.StaleReasonPrefix + " 2 ч 0 мин при пороге 30 мин: остатки не обнуляются"}},
+	})
+
+	if len(status.CardReasons) != 0 {
+		t.Fatalf("свежесть повторяется в карточке: %v", status.CardReasons)
 	}
 }

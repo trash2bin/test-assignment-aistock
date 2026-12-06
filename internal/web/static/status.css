@@ -284,6 +284,25 @@ body.busy .button { opacity: 0.5; cursor: progress; }
 .notes .note strong { color: var(--text); font-weight: 500; }
 
 /* опасное действие отделено от обычных кнопок */
+.reasons {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.reasons li { margin: 2px 0; }
+
+.reasons-block { margin-top: 10px; }
+
+.reasons-title {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
 .actions-danger {
   display: flex;
   align-items: center;

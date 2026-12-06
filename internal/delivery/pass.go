@@ -439,6 +439,7 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 	if r.handleParseError(ctx, &pass, err) {
 		return pass
 	}
+	pass.ExportState = exportState(snapshot)
 	if snapshot.Empty {
 		r.unreliable(ctx, &pass, snapshot.EmptyReason)
 		return pass
@@ -518,13 +519,30 @@ func (r *Runner) handleParseError(ctx context.Context, pass *state.Pass, err err
 		r.log.Warn("pass skipped: bad barcode with skip_pass policy", "error", err)
 		return true
 	case errors.Is(err, ingest.ErrUnreadable):
+		pass.ExportState = state.ExportUnreadable
 		pass.Warnings = append(pass.Warnings, "файл не читается: остатки в WB не изменяются")
 		r.log.Warn("pass skipped: export file is unreadable", "error", err)
 		return true
 	default:
-		r.unreliable(ctx, pass, "файл не читается: "+err.Error())
+		pass.ExportState = state.ExportUnreadable
+		// текст ошибки ОС остаётся в логе: в интерфейсе он английский и бесполезен менеджеру
+		r.log.Error("pass aborted: export file is unreadable", "error", err)
+		r.unreliable(ctx, pass, "файл не читается: остатки не изменяются")
 		return true
 	}
+}
+
+// состояние снапшота в терминах состояния сервиса: проход хранит его для страницы.
+func exportState(snapshot *ingest.Snapshot) string {
+	switch snapshot.Kind {
+	case ingest.KindMissing:
+		return state.ExportMissing
+	case ingest.KindEmpty:
+		return state.ExportEmpty
+	case ingest.KindUnreliable:
+		return state.ExportUnreliable
+	}
+	return state.ExportOK
 }
 
 // запрос в каталог нужен только на баркод, которого не было в прошлом проходе:

@@ -36,6 +36,9 @@ type Config struct {
 }
 
 // держит один транспорт на все хосты: соединения переиспользуются, лимитеры у каждого хоста свои.
+// Token возвращает токен для разбора срока: сам токен наружу не уходит.
+func (c *Client) Token() string { return c.cfg.Token }
+
 type Client struct {
 	cfg  Config
 	http *http.Client

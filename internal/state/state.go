@@ -15,6 +15,16 @@ import (
 
 const schemaVersion = 1
 
+// Состояние выгрузки в проходе. Страница выбирает фразу по нему: «строки читаются с ошибками»
+// нельзя говорить про пустой файл, а «выгрузке нельзя верить» — про отсутствующий.
+const (
+	ExportOK         = "ok"
+	ExportMissing    = "missing"
+	ExportEmpty      = "empty"
+	ExportUnreadable = "unreadable"
+	ExportUnreliable = "unreliable"
+)
+
 // позиция размера (chrtId) с желаемым и фактически отправленным остатком.
 // Sent меняется только после успешного ответа WB, поэтому расхождение Desired/Sent и есть очередь отправки.
 type Item struct {
@@ -55,10 +65,12 @@ type Pass struct {
 	Retries    int       `json:"retries"`
 	Verified   int       `json:"verified"`
 	Zeroed     int       `json:"zeroed"`
-	Resync     bool      `json:"resync,omitempty"`
-	DryRun     bool      `json:"dryRun"`
-	DurationMS int64     `json:"durationMs"`
-	Warnings   []string  `json:"warnings,omitempty"`
+	// ExportState — состояние выгрузки в этом проходе, см. Export*
+	ExportState string   `json:"exportState,omitempty"`
+	Resync      bool     `json:"resync,omitempty"`
+	DryRun      bool     `json:"dryRun"`
+	DurationMS  int64    `json:"durationMs"`
+	Warnings    []string `json:"warnings,omitempty"`
 
 	// отчёт по выгрузке: строки с ошибками и баркоды, которых нет в каталоге WB
 	Problems         []PassProblem `json:"problems,omitempty"`
@@ -83,6 +95,9 @@ type State struct {
 	// сколько проходов подряд выгрузка недостоверна: обнуление ждёт ZERO_CONFIRMATIONS
 	UnreliableStreak int       `json:"unreliableStreak,omitempty"`
 	CatalogAt        time.Time `json:"catalogAt,omitzero"`
+	// TokenExpiresAt — срок действия токена, полученный при последней проверке доступа.
+	// Нулевое значение означает «неизвестно»: тогда страница об истечении не предупреждает.
+	TokenExpiresAt time.Time `json:"tokenExpiresAt,omitzero"`
 	// состав позиций, пропавших из выгрузки в прошлый раз: подтверждение для подозрительно большой пропажи
 	MissingHash    string           `json:"missingHash,omitempty"`
 	MissingCount   int              `json:"missingCount,omitempty"`
@@ -315,6 +330,11 @@ func (s *Store) SetMissing(hash string, count int) error {
 		st.MissingHash = hash
 		st.MissingCount = count
 	})
+}
+
+// запоминает срок токена: после перезапуска страница всё ещё предупреждает об истечении.
+func (s *Store) SetTokenExpiresAt(at time.Time) error {
+	return s.Update(func(st *State) { st.TokenExpiresAt = at.UTC() })
 }
 
 func (s *Store) Streak() int {

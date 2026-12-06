@@ -147,7 +147,8 @@ func (s *Server) status() Status {
 		status.Attention = withoutKeys(status.Attention, "dry_run", "first_run")
 		status.Notes = withoutKeys(status.Notes, "dry_run", "first_run")
 	}
-	status.Busy = s.ops.Running()
+	// плановый проход тоже мешает нажать кнопку: иначе человек получает 409, которого не ждал
+	status.Busy = s.ops.Running() || status.Pass.InProgress
 	status.ReloadKey = reloadKey(status)
 	return status
 }

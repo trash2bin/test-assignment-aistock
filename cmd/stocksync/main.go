@@ -244,6 +244,7 @@ func webOptions(ctx context.Context, cfg *config.Config, log *slog.Logger, st *s
 		StuckAfter:      stuckAfter(cfg, st),
 		Locked:          cfg.DryRun,
 		VerifyAfterSend: cfg.VerifyAfterSend,
+		TokenWarnDays:   cfg.TokenWarnDays,
 		Runtime: web.Runtime{
 			QueueDepth:  func() int { return runner.Stats().QueueDepth },
 			AuthFailed:  func() bool { return runner.Stats().AuthFailed },

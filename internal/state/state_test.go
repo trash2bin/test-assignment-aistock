@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestRoundTrip(t *testing.T) {
@@ -256,5 +257,43 @@ func TestOpenRefusesReadOnlyDirectory(t *testing.T) {
 
 	if _, err := Open(filepath.Join(dir, "state.json")); err == nil {
 		t.Fatal("каталог только для чтения принят: состояние не сохранится, а сервис продолжит писать в WB")
+	}
+}
+
+// срок токена переживает перезапуск: предупреждение не должно пропадать вместе с процессом.
+func TestTokenExpiryIsSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	expiry := time.Date(2027, 1, 4, 11, 57, 0, 0, time.UTC)
+	if err := store.SetTokenExpiresAt(expiry); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if !reopened.Snapshot().TokenExpiresAt.Equal(expiry) {
+		t.Fatalf("срок = %v, ожидался %v", reopened.Snapshot().TokenExpiresAt, expiry)
+	}
+}
+
+// старое состояние без срока токена читается: поле необязательное.
+func TestStateWithoutTokenExpiryLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	body := `{"version":1,"items":{"1":{"chrtId":1,"desired":5,"sent":5}}}`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if !store.Snapshot().TokenExpiresAt.IsZero() {
+		t.Fatal("срок токена должен остаться неизвестным")
 	}
 }
