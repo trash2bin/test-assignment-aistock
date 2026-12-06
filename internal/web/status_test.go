@@ -408,7 +408,7 @@ func TestBannerExplainsLockedWriting(t *testing.T) {
 		if strings.Contains(banner.Text, "DRY_RUN=true") {
 			found = true
 		}
-		if strings.Contains(banner.Text, "нажмите «Подтвердить запись»") {
+		if strings.Contains(banner.Text, "нажмите «Включить запись") {
 			t.Fatalf("нельзя звать нажимать выключенную кнопку: %q", banner.Text)
 		}
 	}
@@ -542,5 +542,59 @@ func TestPageDoesNotClaimVerificationWhenDisabled(t *testing.T) {
 	}
 	if !strings.Contains(body, "VERIFY_AFTER_SEND=false") {
 		t.Fatal("причина не названа")
+	}
+}
+
+// страница отвечает на вопрос менеджера сверху: совпадают ли остатки и что делать.
+func TestSummaryAnswersManagerQuestion(t *testing.T) {
+	opts := testOptions(t)
+	status := Build(time.Now(), opts, state.State{
+		LastPass: &state.Pass{StartedAt: time.Now(), Changed: 3, Sent: 3},
+		Items:    map[string]*state.Item{"100": {ChrtID: 100, Sent: 3}},
+	})
+
+	if status.Summary.Headline != "Остатки на Wildberries совпадают с выгрузкой" {
+		t.Fatalf("главный ответ = %q", status.Summary.Headline)
+	}
+	if !strings.Contains(status.Summary.Detail, "1 позиция") {
+		t.Fatalf("во второй строке нет числа позиций: %q", status.Summary.Detail)
+	}
+}
+
+func TestSummaryNamesTheProblemFirst(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	status := Build(time.Now(), opts, state.State{LastPass: &state.Pass{StartedAt: time.Now(), DryRun: true}})
+
+	if !strings.Contains(status.Summary.Headline, "Пробный режим") {
+		t.Fatalf("в пробном режиме главный ответ должен это называть: %q", status.Summary.Headline)
+	}
+}
+
+// пояснения про режим не повторяются рядом с кнопками и в списке заметок.
+func TestNotesSkipModeWhenActionsAreVisible(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	handler := testServerWithActions(t, opts, state.State{})
+
+	body := readBody(t, get(t, handler, "/"))
+	if strings.Count(body, "DRY_RUN=true") > 2 {
+		t.Fatalf("про DRY_RUN=true сказано больше двух раз")
+	}
+	if !strings.Contains(body, "Включить запись в WB") {
+		t.Fatal("кнопки включения записи нет")
+	}
+}
+
+// в пробном режиме состояние позиций не пишется, но число всё равно должно быть видно.
+func TestSummaryCountsPositionsInDryRun(t *testing.T) {
+	opts := testOptions(t)
+	opts.DryRun = true
+	status := Build(time.Now(), opts, state.State{
+		LastPass: &state.Pass{StartedAt: time.Now(), Sent: 2885, DryRun: true},
+	})
+
+	if !strings.Contains(status.Summary.Detail, "2885 позиций") {
+		t.Fatalf("в пробном режиме число позиций потерялось: %q", status.Summary.Detail)
 	}
 }

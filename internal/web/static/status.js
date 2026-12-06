@@ -8,7 +8,7 @@ function pick(source, path) {
 }
 
 function formatAge(status, path) {
-  if (path === 'file.ageMinutes') return `${status.file.ageMinutes} мин`;
+  if (path === 'file.ageMinutes') return status.file.ageText;
   if (path === 'limiter.pausedForMs') {
     return status.limiter.paused ? `${status.limiter.pausedForMs} мс` : 'нет';
   }

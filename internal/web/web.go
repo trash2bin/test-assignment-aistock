@@ -90,7 +90,7 @@ func NewServer(addr string, opts Options, store *state.Store, log *slog.Logger, 
 	return server, nil
 }
 
-// страницу нельзя вставить в чужой iframe: иначе клик по «Подтвердить запись»
+// страницу нельзя вставить в чужой iframe: иначе клик по «Включить запись»
 // подсовывается человеку с чужого сайта.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,9 +142,31 @@ func (s *Server) status() Status {
 	status := Build(time.Now(), opts, s.store.Snapshot())
 	status.Ops = s.ops.Snapshot()
 	status.CanAct = s.actions != nil
+	// рядом с кнопками уже написано, что запись выключена: второй раз не повторяем
+	if status.CanAct {
+		status.Attention = withoutKeys(status.Attention, "dry_run", "first_run")
+		status.Notes = withoutKeys(status.Notes, "dry_run", "first_run")
+	}
 	status.Busy = s.ops.Running()
 	status.ReloadKey = reloadKey(status)
 	return status
+}
+
+func withoutKeys(banners []Banner, keys ...string) []Banner {
+	kept := banners[:0]
+	for _, banner := range banners {
+		skip := false
+		for _, key := range keys {
+			if banner.Key == key {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			kept = append(kept, banner)
+		}
+	}
+	return kept
 }
 
 func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {

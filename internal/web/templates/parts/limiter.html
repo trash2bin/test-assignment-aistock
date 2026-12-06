@@ -9,6 +9,5 @@
     <div><dt title="сколько позиций ждёт отправки">очередь</dt><dd data-field="queue.depth">{{.Queue.Depth}}</dd></div>
   </dl>
   <p class="hint">WB разрешает около одного запроса в секунду, поэтому сервис отправляет остатки порциями.</p>
-  <p class="hint">Остатки: {{.Counters.Positions}} позиций, подтверждено {{.Counters.Confirmed}}{{if .Counters.Terminal}}, отклонено WB {{.Counters.Terminal}}{{end}}.</p>
 </article>
 {{end}}

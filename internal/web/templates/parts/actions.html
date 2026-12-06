@@ -8,18 +8,8 @@
     </button>
     <button type="button" class="button" data-action="pass"
             title="Прочитать выгрузку и отправить остатки прямо сейчас, не дожидаясь таймера. Подчиняется тем же правилам, что и обычный проход.">
-      Прогнать сейчас
+      Синхронизировать сейчас
     </button>
-    {{if .Mode.DryRun}}
-    <button type="button" class="button button-primary" data-action="confirm"
-            {{if .Mode.Locked}}disabled data-locked="1"
-            title="Запись запрещена настройкой DRY_RUN=true. Уберите её из .env и перезапустите сервис."
-            {{else}}
-            title="Разрешить сервису менять остатки в Wildberries. До подтверждения он только показывает, что отправил бы. Решение сохраняется и переживает перезапуск."
-            {{end}}>
-      Подтвердить запись
-    </button>
-    {{end}}
     <button type="button" class="button" data-action="retry"
             title="Вернуть в очередь позиции, которые Wildberries отклонил, и попробовать отправить их ещё раз.">
       Повторить неуспешные
@@ -29,10 +19,31 @@
       Обновить каталог
     </button>
   </div>
-  <p class="hint">
-    Одновременно выполняется одно действие.{{if .Mode.DryRun}} «Подтвердить запись» включает отправку
-    в WB без перезапуска, решение сохраняется в состоянии.{{end}}
-  </p>
+  <p class="hint">Одновременно выполняется одно действие.</p>
+
+  {{if .Mode.DryRun}}
+  <div class="actions-danger">
+    <div>
+      <strong>Запись в Wildberries выключена</strong>
+      <p class="hint">
+        {{if .Mode.Locked}}
+          Её запрещает настройка DRY_RUN=true. Кнопка не сработает: уберите настройку из .env и перезапустите сервис.
+        {{else}}
+          Остатки на WB не меняются: сервис только показывает, что отправил бы. Включение записи — осознанное действие,
+          решение сохраняется и переживает перезапуск.
+        {{end}}
+      </p>
+    </div>
+    <button type="button" class="button button-danger" data-action="confirm"
+            {{if .Mode.Locked}}disabled data-locked="1"
+            title="Запись запрещена настройкой DRY_RUN=true. Уберите её из .env и перезапустите сервис."
+            {{else}}
+            title="Разрешить сервису менять остатки в Wildberries. До подтверждения он только показывает, что отправил бы. Решение сохраняется и переживает перезапуск."
+            {{end}}>
+      Включить запись в WB
+    </button>
+  </div>
+  {{end}}
 </section>
 {{end}}
 {{end}}

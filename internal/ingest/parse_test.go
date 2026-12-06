@@ -194,7 +194,7 @@ func TestDuplicatePolicies(t *testing.T) {
 			if got := snap.Positions[0].Amount; got != expected {
 				t.Errorf("остаток = %d, ожидалось %d", got, expected)
 			}
-			if len(snap.Problems) != 1 || !strings.Contains(snap.Problems[0].Reason, "дубликат") {
+			if len(snap.Problems) != 1 || !strings.Contains(snap.Problems[0].Reason, "встречается") {
 				t.Errorf("ожидался WARN о дубликате: %+v", snap.Problems)
 			}
 			if !strings.Contains(snap.Problems[0].Reason, "2, 3") {

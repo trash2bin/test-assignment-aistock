@@ -1,0 +1,6 @@
+{{define "summary"}}
+<section class="summary summary-{{.Summary.State}}">
+  <p class="summary-headline">{{.Summary.Headline}}</p>
+  {{with .Summary.Detail}}<p class="summary-detail">{{.}}</p>{{end}}
+</section>
+{{end}}

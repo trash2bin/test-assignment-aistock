@@ -64,7 +64,7 @@ func TestRealExport(t *testing.T) {
 
 	duplicates := 0
 	for _, p := range snap.Problems {
-		if strings.Contains(p.Reason, "дубликат") {
+		if strings.Contains(p.Reason, "встречается") {
 			duplicates++
 		}
 	}

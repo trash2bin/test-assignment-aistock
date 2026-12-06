@@ -24,7 +24,14 @@
 
   {{if .UnmappedBarcodes}}
   <p class="muted">Баркодов нет в каталоге WB: {{.Unmapped}}. По ним нечего отправить, пока товар не появится в каталоге.</p>
+  {{if gt (len .UnmappedBarcodes) 12}}
+  <details class="codes-details">
+    <summary>Показать список баркодов</summary>
+    <p class="codes mono">{{range .UnmappedBarcodes}}<span class="code">{{.}}</span>{{end}}</p>
+  </details>
+  {{else}}
   <p class="codes mono">{{range .UnmappedBarcodes}}<span class="code">{{.}}</span>{{end}}</p>
+  {{end}}
   <p class="hint">Если товар только что завели в WB, нажмите «Обновить каталог».</p>
   {{end}}
 </section>

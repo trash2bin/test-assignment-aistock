@@ -78,6 +78,7 @@ h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
 
 .cards {
   display: grid;
+  align-items: start;
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
   gap: 16px;
   margin-bottom: 16px;
@@ -217,4 +218,92 @@ body.busy .button { opacity: 0.5; cursor: progress; }
   border-radius: 4px;
   background: var(--chip, rgba(127, 127, 127, 0.12));
   font-size: 0.9em;
+}
+
+/* главный ответ: менеджер читает его первым и дальше может не идти */
+.summary {
+  padding: 18px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  border-left: 5px solid var(--muted);
+  background: var(--card);
+  margin-bottom: 20px;
+}
+
+.summary-ok { border-left-color: var(--ok); }
+.summary-info { border-left-color: var(--info); }
+.summary-warn { border-left-color: var(--warn); }
+.summary-error { border-left-color: var(--bad); }
+
+.summary-headline { margin: 0; font-size: 19px; font-weight: 600; line-height: 1.35; }
+.summary-ok .summary-headline { color: var(--ok); }
+.summary-warn .summary-headline { color: var(--warn); }
+.summary-error .summary-headline { color: var(--bad); }
+.summary-detail { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+
+.attention { margin-bottom: 20px; }
+.attention h2 { margin-bottom: 8px; color: var(--warn); }
+.attention-list, .notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+
+.attention-item, .note {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border-left: 4px solid var(--muted);
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.attention-error { border-left-color: var(--bad); }
+.attention-warn { border-left-color: var(--warn); }
+.note-info { border-left-color: var(--info); }
+.attention-item strong { font-weight: 600; }
+.attention-text { color: var(--muted); }
+.attention-action { color: var(--text); font-size: 13px; }
+/* пояснения — не карточки: они не требуют действий и не должны спорить с заголовком */
+.notes { margin-top: 10px; gap: 4px; }
+.notes .note {
+  border: none;
+  border-left: 3px solid var(--info);
+  border-radius: 4px;
+  background: transparent;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.notes .note strong { color: var(--text); font-weight: 500; }
+
+/* опасное действие отделено от обычных кнопок */
+.actions-danger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: var(--card);
+}
+
+.actions-danger strong { font-size: 14px; }
+.actions-danger .hint { margin: 4px 0 0; max-width: 60ch; }
+
+.button-danger { border-color: var(--bad); color: var(--bad); }
+.button-danger:hover:not(:disabled) { border-color: var(--bad); background: var(--bad); color: #fff; }
+
+.cards-diagnostics { margin-top: 4px; }
+.cards-diagnostics .card h2 { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.03em; }
+
+.codes-details summary {
+  cursor: pointer;
+  color: var(--info);
+  font-size: 14px;
+  margin-top: 8px;
 }

@@ -5,7 +5,7 @@
   <p class="muted path">{{.File.Path}}</p>
   <dl class="numbers">
     <div><dt>изменён</dt><dd data-field="file.modifiedAt">{{.File.ModifiedAt}}</dd></div>
-    <div><dt>возраст</dt><dd data-field="file.ageMinutes" class="{{if .File.Stale}}bad{{end}}">{{.File.AgeMinutes}} мин</dd></div>
+    <div><dt>возраст</dt><dd data-field="file.ageText" class="{{if .File.Stale}}bad{{end}}">{{.File.AgeText}}</dd></div>
     <div><dt>размер</dt><dd data-field="file.sizeText">{{.File.SizeText}}</dd></div>
   </dl>
   {{else}}

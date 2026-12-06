@@ -163,7 +163,8 @@ func staleWarning(path string, after time.Duration) string {
 	if age <= after {
 		return ""
 	}
-	return fmt.Sprintf("выгрузка не обновлялась %s при пороге %s: остатки могут быть устаревшими", humanAge(age), humanAge(after))
+	return fmt.Sprintf("файл не менялся %s при пороге %s: остатки не обнуляются, но могут быть неактуальными",
+		humanAge(age), humanAge(after))
 }
 
 func humanAge(d time.Duration) string {

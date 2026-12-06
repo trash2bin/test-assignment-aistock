@@ -1,0 +1,29 @@
+{{define "attention"}}
+{{if or .Attention .Notes}}
+<section class="attention">
+  {{if .Attention}}
+  <h2>Требует внимания: {{len .Attention}}</h2>
+  <ul class="attention-list">
+    {{range .Attention}}
+    <li class="attention-item attention-{{.Level}}">
+      <strong>{{.Title}}</strong>
+      <span class="attention-text">{{.Text}}</span>
+      {{with .Action}}<span class="attention-action">Что сделать: {{.}}</span>{{end}}
+    </li>
+    {{end}}
+  </ul>
+  {{end}}
+  {{if .Notes}}
+  <ul class="notes">
+    {{range .Notes}}
+    <li class="note note-{{.Level}}">
+      <strong>{{.Title}}</strong>
+      <span class="attention-text">{{.Text}}</span>
+      {{with .Action}}<span class="attention-action">{{.}}</span>{{end}}
+    </li>
+    {{end}}
+  </ul>
+  {{end}}
+</section>
+{{end}}
+{{end}}

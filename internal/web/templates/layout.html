@@ -9,15 +9,18 @@
 <body data-reload-key="{{.ReloadKey}}" class="health-{{.Health}}{{if .Busy}} busy{{end}}">
   <main class="page">
     {{template "header" .}}
-    {{template "banners" .}}
+    {{template "summary" .}}
+    {{template "attention" .}}
     {{template "actions" .}}
     <section class="cards">
       {{template "lastpass" .}}
+      {{template "report" .}}
+    </section>
+    <section class="cards cards-diagnostics">
       {{template "file" .}}
       {{template "catalog" .}}
       {{template "limiter" .}}
     </section>
-    {{template "report" .}}
     {{template "problems" .}}
     {{template "ops" .}}
     {{template "glossary" .}}

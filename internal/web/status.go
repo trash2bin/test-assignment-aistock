@@ -3,6 +3,7 @@
 package web
 
 import (
+	"fmt"
 	"os"
 	"sort"
 	"strconv"
@@ -66,13 +67,18 @@ type Status struct {
 	Queue     Queue     `json:"queue"`
 	Pass      Running   `json:"pass"`
 	Ops       []Op      `json:"ops"`
+	Summary   Summary   `json:"summary"`
 	CanAct    bool      `json:"canAct"`
 	// проверка чтением выключена: текст про «подтверждено» был бы неправдой
-	NoVerify bool      `json:"noVerify,omitempty"`
-	Busy     bool      `json:"busy"`
-	Banners  []Banner  `json:"banners"`
-	Problems []Problem `json:"problems"`
-	Counters Counters  `json:"counters"`
+	NoVerify       bool     `json:"noVerify,omitempty"`
+	NoVerifyReason string   `json:"noVerifyReason,omitempty"`
+	Busy           bool     `json:"busy"`
+	Banners        []Banner `json:"banners"`
+	// замечания, требующие действий человека, и просто пояснения
+	Attention []Banner  `json:"attention"`
+	Notes     []Banner  `json:"notes"`
+	Problems  []Problem `json:"problems"`
+	Counters  Counters  `json:"counters"`
 }
 
 type Warehouse struct {
@@ -92,6 +98,7 @@ type File struct {
 	Exists     bool   `json:"exists"`
 	ModifiedAt string `json:"modifiedAt,omitempty"`
 	AgeMinutes int    `json:"ageMinutes"`
+	AgeText    string `json:"ageText"`
 	SizeBytes  int64  `json:"sizeBytes"`
 	SizeText   string `json:"sizeText"`
 	Stale      bool   `json:"stale"`
@@ -172,6 +179,17 @@ type Banner struct {
 	Level string `json:"level"`
 	Title string `json:"title"`
 	Text  string `json:"text"`
+	// что человеку сделать: замечание без действия только пугает
+	Action string `json:"action,omitempty"`
+	// признак для фильтрации: пояснение про режим уже есть рядом с кнопками
+	Key string `json:"key,omitempty"`
+}
+
+// главный ответ на вопрос менеджера: совпадают ли остатки на WB с его складом.
+type Summary struct {
+	State    string `json:"state"`
+	Headline string `json:"headline"`
+	Detail   string `json:"detail"`
 }
 
 type Problem struct {
@@ -202,11 +220,109 @@ func Build(now time.Time, opts Options, snap state.State) Status {
 		Pass:         buildRunning(opts, now),
 	}
 	status.NextPassMSK = nextPass(opts, snap.LastPass)
-	status.NoVerify = !opts.VerifyAfterSend
+	// в пробном режиме чтения тоже не было: обещать подтверждение нельзя
+	status.NoVerify = !opts.VerifyAfterSend || opts.DryRun
+	status.NoVerifyReason = "VERIFY_AFTER_SEND=false"
+	if opts.DryRun {
+		status.NoVerifyReason = "пробный режим: остатки не отправлялись"
+	}
 	status.Banners = buildBanners(opts, snap, status)
 	status.Health = worstLevel(status.Banners)
+	status.Summary = buildSummary(snap, status)
+	for _, banner := range status.Banners {
+		if banner.Level == levelInfo {
+			status.Notes = append(status.Notes, banner)
+			continue
+		}
+		status.Attention = append(status.Attention, banner)
+	}
 	status.ReloadKey = reloadKey(status)
 	return status
+}
+
+// главный ответ страницы: одной фразой, что сейчас с остатками.
+func buildSummary(snap state.State, status Status) Summary {
+	summary := Summary{State: status.Health}
+	switch {
+	case status.Pass.Stuck:
+		summary.Headline = "Проход завис, отправка остатков стоит"
+	case status.Queue.AuthStuck:
+		summary.Headline = "Отправка остановлена: Wildberries не принял токен"
+	case !status.File.Exists:
+		summary.Headline = "Файла выгрузки нет"
+	case snap.UnreliableStreak > 0:
+		summary.Headline = "Выгрузке нельзя верить: строки читаются с ошибками"
+	case status.File.Stale:
+		summary.Headline = "Выгрузка не обновляется: остатки могут быть неверными"
+	case status.Mode.DryRun:
+		summary.Headline = "Пробный режим: в Wildberries ничего не записано"
+	case status.LastPass == nil:
+		summary.Headline = "Первый проход ещё не выполнялся"
+	case status.LastPass.Failed > 0:
+		summary.Headline = fmt.Sprintf("Не всё прошло: %d %s с ошибками",
+			status.LastPass.Failed, plural(status.LastPass.Failed, "позиция", "позиции", "позиций"))
+	case status.LastPass.Zeroed > 0:
+		summary.Headline = fmt.Sprintf("Остатки обнулены: %d %s",
+			status.LastPass.Zeroed, plural(status.LastPass.Zeroed, "позиция", "позиции", "позиций"))
+	default:
+		summary.Headline = "Остатки на Wildberries совпадают с выгрузкой"
+	}
+	summary.Detail = summaryDetail(snap, status)
+	return summary
+}
+
+// вторая строка ответа: сколько позиций, когда был проход и свежий ли файл.
+func summaryDetail(snap state.State, status Status) string {
+	parts := make([]string, 0, 3)
+	positions := len(snap.Items)
+	if positions == 0 && status.LastPass != nil {
+		// в пробном режиме состояние позиций не пишется: берём число из плана прохода
+		positions = status.LastPass.Sent
+	}
+	if positions > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s", positions, plural(positions, "позиция", "позиции", "позиций")))
+	}
+	if status.LastPass != nil {
+		parts = append(parts, "последний проход "+shortTimeMSK(snap.LastPass.StartedAt))
+	}
+	if !status.File.Exists {
+		parts = append(parts, "файла нет")
+	} else if status.File.Stale {
+		parts = append(parts, "файл не обновлялся "+humanMinutes(status.File.AgeMinutes))
+	} else {
+		parts = append(parts, "файл свежий")
+	}
+	return strings.Join(parts, " · ")
+}
+
+// «позиция / позиции / позиций»: без этого страница говорит «1 позиций».
+func plural(n int, one, few, many string) string {
+	mod10, mod100 := n%10, n%100
+	switch {
+	case mod10 == 1 && mod100 != 11:
+		return one
+	case mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14):
+		return few
+	}
+	return many
+}
+
+func shortTimeMSK(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(msk).Format("15:04")
+}
+
+// «385 мин» человеку ничего не говорит: показываем часы.
+func humanMinutes(minutes int) string {
+	switch {
+	case minutes < 60:
+		return fmt.Sprintf("%d мин", minutes)
+	case minutes < 24*60:
+		return fmt.Sprintf("%d ч %d мин", minutes/60, minutes%60)
+	}
+	return fmt.Sprintf("%d сут %d ч", minutes/(24*60), minutes%(24*60)/60)
 }
 
 // худший уровень баннеров — это и есть состояние сервиса одним словом.
@@ -231,6 +347,7 @@ func worstLevel(banners []Banner) string {
 func reloadKey(status Status) string {
 	parts := []string{
 		status.Health,
+		status.Summary.State + "|" + status.Summary.Headline,
 		strconv.FormatBool(status.File.Exists),
 		strconv.FormatBool(status.File.Stale),
 		strconv.FormatBool(status.Mode.DryRun),
@@ -278,6 +395,7 @@ func buildFile(opts Options, now time.Time) File {
 	file.ModifiedAt = formatMSK(info.ModTime())
 	// часы складской программы могут уйти вперёд: отрицательный возраст читается как ошибка
 	file.AgeMinutes = max(0, int(now.Sub(info.ModTime()).Minutes()))
+	file.AgeText = humanMinutes(file.AgeMinutes)
 	file.SizeBytes = info.Size()
 	file.SizeText = humanBytes(info.Size())
 	file.Stale = opts.StaleAfter > 0 && now.Sub(info.ModTime()) > opts.StaleAfter
@@ -451,54 +569,64 @@ func buildBanners(opts Options, snap state.State, status Status) []Banner {
 
 	if status.Pass.Stuck {
 		banners = append(banners, Banner{Level: levelError,
-			Title: "Проход завис",
-			Text:  "Проход идёт с " + status.Pass.StartedAt + " и не завершился. Отправка остатков стоит."})
+			Title:  "Проход завис",
+			Text:   "Проход идёт с " + status.Pass.StartedAt + " и не завершился. Отправка остатков стоит.",
+			Action: "Посмотрите лог: logs/stocksync.log. Если проход не двигается, перезапустите сервис."})
 	}
 	if status.Queue.AuthStuck {
 		banners = append(banners, Banner{Level: levelError,
-			Title: "Отправка остановлена",
-			Text:  "WB отклонил токен (401/403). Остатки не отправляются до перезапуска с рабочим токеном."})
+			Title:  "Отправка остановлена",
+			Text:   "WB отклонил токен (401/403). Остатки не отправляются до перезапуска с рабочим токеном.",
+			Action: "Проверьте токен в .env и перезапустите сервис."})
 	}
 	if snap.UnreliableStreak > 0 {
 		banners = append(banners, Banner{Level: levelError,
-			Title: "Выгрузке нельзя верить",
-			Text:  describeStreak(snap.UnreliableStreak, opts.ZeroWait)})
+			Title:  "Выгрузке нельзя верить",
+			Text:   describeStreak(snap.UnreliableStreak, opts.ZeroWait),
+			Action: "Проверьте файл выгрузки: он читается с ошибками. Подробности в отчёте по выгрузке."})
 	}
 	if last := snap.LastPass; last != nil && last.Zeroed > 0 {
 		banners = append(banners, Banner{Level: levelError,
-			Title: "Остатки обнулены",
-			Text:  describeZeroed(last.Zeroed, opts.ZeroScope, last.DryRun)})
+			Title:  "Остатки обнулены",
+			Text:   describeZeroed(last.Zeroed, opts.ZeroScope, last.DryRun),
+			Action: "Проверьте, что файл выгрузки на месте и не пустой: нули уходят, когда товара нет в файле."})
 	}
 	if status.File.Stale {
 		banners = append(banners, Banner{Level: levelWarn,
-			Title: "Выгрузка не обновляется",
-			Text:  describeStale(status.File.AgeMinutes, opts.StaleAfter)})
+			Title:  "Выгрузка не обновляется",
+			Text:   describeStale(status.File.AgeMinutes, opts.StaleAfter),
+			Action: "Проверьте обмен со складской программой: файл должен обновляться сам."})
 	}
 	if !status.File.Exists {
 		banners = append(banners, Banner{Level: levelError,
-			Title: "Файла выгрузки нет",
-			Text:  "Сервис не может прочитать " + opts.StocksPath + ": " + status.File.Error})
+			Title:  "Файла выгрузки нет",
+			Text:   "Сервис не может прочитать " + opts.StocksPath + ": " + status.File.Error,
+			Action: "Положите файл по этому пути. Пока файла нет, остатки обнуляются, чтобы не продать лишнее."})
 	}
 	switch {
 	case status.Mode.DryRun && status.Mode.Locked:
-		banners = append(banners, Banner{Level: levelInfo,
+		banners = append(banners, Banner{Level: levelInfo, Key: "dry_run",
 			Title: "Пробный режим включён настройкой",
-			Text: "Запись в Wildberries выключена настройкой DRY_RUN=true. Кнопка «Подтвердить запись» " +
-				"не сработает: уберите настройку из .env и перезапустите сервис."})
+			Text: "Запись в Wildberries выключена настройкой DRY_RUN=true. Кнопка «Включить запись» " +
+				"не сработает: уберите настройку из .env и перезапустите сервис.",
+			Action: "Уберите DRY_RUN=true из .env и перезапустите сервис."})
 	case status.Mode.DryRun:
-		banners = append(banners, Banner{Level: levelInfo,
+		banners = append(banners, Banner{Level: levelInfo, Key: "dry_run",
 			Title: "Пробный режим (dry-run)",
 			Text: "Остатки в Wildberries не меняются: сервис только показывает, что отправил бы. " +
-				"Чтобы начать писать по-настоящему, нажмите «Подтвердить запись»."})
+				"Чтобы начать писать по-настоящему, нажмите «Включить запись в WB».",
+			Action: "Нажмите «Включить запись в WB» — решение сохранится и переживёт перезапуск."})
 	case !status.Mode.Confirmed:
-		banners = append(banners, Banner{Level: levelWarn,
-			Title: "Первый запуск не подтверждён",
-			Text:  "Отправка заблокирована до подтверждения (FIRST_RUN_CONFIRM)."})
+		banners = append(banners, Banner{Level: levelWarn, Key: "first_run",
+			Title:  "Первый запуск не подтверждён",
+			Text:   "Отправка заблокирована до подтверждения (FIRST_RUN_CONFIRM).",
+			Action: "Нажмите «Включить запись в WB», когда посмотрите план."})
 	}
 	if status.Catalog.Unmapped > 0 {
 		banners = append(banners, Banner{Level: levelInfo,
-			Title: "Есть баркоды вне WB",
-			Text:  describeUnmapped(status.Catalog.Unmapped)})
+			Title:  "Есть баркоды вне WB",
+			Text:   describeUnmapped(status.Catalog.Unmapped),
+			Action: "Если товар только что завели в WB, нажмите «Обновить каталог»."})
 	}
 	return banners
 }
@@ -585,8 +713,8 @@ func describeZeroed(count int, scope string, dryRun bool) string {
 }
 
 func describeStale(ageMinutes int, after time.Duration) string {
-	return "Последнее изменение файла " + strconv.Itoa(ageMinutes) + " мин назад при пороге " +
-		strconv.Itoa(int(after.Minutes())) + " мин. Остатки не обнуляются, но могут быть неактуальными."
+	return "Файл не менялся " + humanMinutes(ageMinutes) + " (порог " + humanMinutes(int(after.Minutes())) +
+		"). Остатки не обнуляются, но могут быть неактуальными."
 }
 
 func describeUnmapped(count int) string {

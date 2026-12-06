@@ -374,11 +374,24 @@ func (s *Snapshot) resolveDuplicates(a *accumulator, opts Options) {
 				amount = entry.sum
 			}
 			s.addProblem(entry.lines[0], LevelWarn, fmt.Sprintf(
-				"дубликат баркода %s: строки %s, политика %s даёт остаток %d",
-				barcode, lineList(entry.lines), opts.DuplicatePolicy, amount))
+				"баркод %s встречается %d раза (строки %s), взят остаток %d — %s",
+				barcode, len(entry.lines), lineList(entry.lines), amount, policyText(opts.DuplicatePolicy)))
 		}
 		s.Positions = append(s.Positions, Position{Barcode: barcode, Amount: amount, Line: entry.lines[0]})
 	}
+}
+
+// политика свёртки дубликатов человеческими словами: в отчёте не должно быть настроек.
+func policyText(policy string) string {
+	switch policy {
+	case DupLast:
+		return "последнее значение в файле"
+	case DupMax:
+		return "наибольший из них"
+	case DupSum:
+		return "их сумма"
+	}
+	return "меньший из них"
 }
 
 // номера строк дубликата: список может быть каким угодно длинным, а отчёт читает человек.
