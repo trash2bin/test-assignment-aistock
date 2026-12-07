@@ -41,7 +41,6 @@ type Options struct {
 	WarehouseID   int64
 	WarehouseName string
 	DryRun        bool
-	Confirmed     bool
 	StaleAfter    time.Duration
 	ZeroWait      int
 	ZeroScope     string
@@ -423,13 +422,12 @@ func reloadKey(status Status) string {
 	return strings.Join(parts, ";")
 }
 
+// «запись включена» — это отсутствие пробного режима, а не отметка о подтверждении:
+// FIRST_RUN_CONFIRM=false разрешает писать сразу, без отметки в состоянии.
 func buildMode(opts Options) Mode {
-	mode := Mode{DryRun: opts.DryRun, Confirmed: opts.Confirmed, Locked: opts.Locked, Title: "запись в WB включена"}
-	switch {
-	case opts.DryRun:
+	mode := Mode{DryRun: opts.DryRun, Confirmed: !opts.DryRun, Locked: opts.Locked, Title: "запись в WB включена"}
+	if opts.DryRun {
 		mode.Title = "пробный режим: в WB ничего не записывается"
-	case !opts.Confirmed:
-		mode.Title = "первый запуск не подтверждён"
 	}
 	return mode
 }
@@ -693,11 +691,6 @@ func buildBanners(opts Options, snap state.State, status Status) []Banner {
 			Text: "Остатки в Wildberries не меняются: сервис только показывает, что отправил бы. " +
 				"Чтобы начать писать по-настоящему, нажмите «Включить запись в WB».",
 			Action: "Нажмите «Включить запись в WB» — решение сохранится и переживёт перезапуск."})
-	case !status.Mode.Confirmed:
-		banners = append(banners, Banner{Level: levelWarn, Key: "first_run",
-			Title:  "Первый запуск не подтверждён",
-			Text:   "Отправка заблокирована до подтверждения (FIRST_RUN_CONFIRM).",
-			Action: "Нажмите «Включить запись в WB», когда посмотрите план."})
 	}
 	if status.Token.Warn {
 		banners = append(banners, Banner{Level: levelWarn,

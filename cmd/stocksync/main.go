@@ -241,7 +241,6 @@ func webOptions(ctx context.Context, cfg *config.Config, log *slog.Logger, st *s
 		WarehouseID:     cfg.WarehouseID,
 		WarehouseName:   warehouseName(ctx, client, cfg, log),
 		DryRun:          dryRun,
-		Confirmed:       cfg.Confirmed || st.Confirmed(),
 		StaleAfter:      cfg.StaleAfter.D(),
 		ZeroWait:        cfg.ZeroConfirmations,
 		ZeroScope:       cfg.ZeroScope,

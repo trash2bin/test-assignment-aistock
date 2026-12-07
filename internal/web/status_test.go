@@ -443,26 +443,19 @@ func TestConfirmButtonShownWhenPaused(t *testing.T) {
 	}
 }
 
-// подтверждение можно дать настройкой CONFIRMED=true: страница обязана это учитывать,
-// иначе она говорит «не пишет», пока сервис пишет.
-func TestStatusHonoursConfirmedFromConfig(t *testing.T) {
+// страница спрашивает «пишем ли мы в WB», а не «есть ли отметка о подтверждении»:
+// FIRST_RUN_CONFIRM=false разрешает запись без всякой отметки, и заголовок не должен врать.
+func TestPageSaysWritingIsOnWhenNotDryRun(t *testing.T) {
 	opts := testOptions(t)
-	opts.Confirmed = true
-	server := testServer(t, opts, state.State{})
+	opts.DryRun = false
+	handler := testServer(t, opts, state.State{})
 
-	response := get(t, server, "/api/status")
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d", response.StatusCode)
+	body := readBody(t, get(t, handler, "/"))
+	if strings.Contains(body, "первый запуск не подтверждён") {
+		t.Fatal("сервис пишет в WB, а страница говорит, что запись не подтверждена")
 	}
-	var status Status
-	if err := json.Unmarshal([]byte(readBody(t, response)), &status); err != nil {
-		t.Fatalf("decode status: %v", err)
-	}
-	if !status.Mode.Confirmed {
-		t.Fatalf("подтверждение из настройки не учтено: %+v", status.Mode)
-	}
-	if status.Mode.DryRun {
-		t.Fatal("запись включена настройкой, а страница показывает пробный режим")
+	if !strings.Contains(body, "запись в WB включена") {
+		t.Fatal("страница не говорит, что запись включена")
 	}
 }
 

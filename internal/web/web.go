@@ -133,8 +133,6 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) status() Status {
 	opts := s.opts
-	// CONFIRMED=true в настройках тоже включает запись: страница не должна врать
-	opts.Confirmed = opts.Confirmed || s.store.Confirmed()
 	if opts.Runtime.DryRun != nil {
 		opts.DryRun = opts.Runtime.DryRun()
 	}
