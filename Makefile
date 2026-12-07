@@ -1,7 +1,7 @@
 BINARY := stocksync
 PKG := ./cmd/stocksync
 
-.PHONY: run build test race vet check clean dist docker-build docker-up docker-down docker-logs
+.PHONY: run build test race vet check clean fresh dist docker-build docker-up docker-down docker-logs
 
 DIST := dist
 ZIP := $(DIST)/stocksync.zip
@@ -26,6 +26,11 @@ check: vet race
 
 clean:
 	rm -rf $(BINARY) dist
+
+# чистое состояние перед ответственным прогоном: сбрасывает память об отправках
+fresh:
+	rm -f data/state.json data/state.json.bak
+	@echo "состояние удалено: следующий проход отправит всё заново"
 
 # Архив для сдачи: только файлы из git плюс .git, без секретов, данных и артефактов сборки.
 dist:
