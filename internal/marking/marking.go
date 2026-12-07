@@ -4,6 +4,10 @@ package marking
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strconv"
@@ -26,7 +30,17 @@ type Options struct {
 	Articles   []string
 	SupplyName string
 	Interval   time.Duration
+	// DryRun — снимок режима на старте; DryRunFunc читает текущий, потому что
+	// подтверждение первого запуска включает запись без перезапуска сервиса.
 	DryRun     bool
+	DryRunFunc func() bool
+}
+
+func (r *Runner) dryRun() bool {
+	if r.opts.DryRunFunc != nil {
+		return r.opts.DryRunFunc()
+	}
+	return r.opts.DryRun
 }
 
 type Runner struct {
@@ -34,6 +48,10 @@ type Runner struct {
 	client *wbapi.Client
 	store  *state.Store
 	log    *slog.Logger
+	// привязка задания к поставке может отсутствовать на стенде: тогда не повторяем попытку каждый цикл
+	supplyUnsupported bool
+	// отпечаток файла кодов: новый файл — повод повторить отказы, которые уже перестали повторяться
+	codesHash string
 }
 
 func NewRunner(opts Options, client *wbapi.Client, store *state.Store, log *slog.Logger) *Runner {
@@ -53,6 +71,10 @@ func (r *Runner) Run(ctx context.Context) {
 		return
 	}
 	r.log.Info("marking started", "codes", r.opts.CodesPath, "interval", r.opts.Interval.String())
+	// перезапуск — осознанное действие человека: прошлые отказы стоит проверить ещё раз
+	if err := r.store.Update(func(st *state.State) { st.Marking.Failed = nil }); err != nil {
+		r.log.Error("marking failure counters not reset", "error", err)
+	}
 	r.cycle(ctx)
 
 	ticker := time.NewTicker(r.opts.Interval)
@@ -79,6 +101,15 @@ func (r *Runner) cycle(ctx context.Context) {
 		return
 	}
 
+	var marked []wbapi.Order
+	r.resetOnNewCodes(codes)
+
+	// поставка создаётся до закрепления кодов: задание «собери в поставку» не должно
+	// зависеть от того, принял ли стенд код
+	if len(orders) > 0 {
+		r.ensureSupplyCreated(ctx)
+	}
+
 	snap := r.store.Snapshot()
 	used := usedCodes(snap.Marking)
 	for _, order := range orders {
@@ -91,53 +122,111 @@ func (r *Runner) cycle(ctx context.Context) {
 			continue
 		}
 
+		if snap.Marking.Failed[key] >= maxAttachAttempts {
+			continue
+		}
 		code, ok := pick(codes, used, order.SKU())
 		if !ok {
 			r.log.Warn("no free marking code for order",
 				"order", order.ID, "article", order.Article, "sku", order.SKU())
 			continue
 		}
-		if r.opts.DryRun {
+		if r.dryRun() {
 			r.log.Info("[dry-run] would attach marking code", "order", order.ID, "code", maskCode(code.Raw))
 			continue
 		}
 		if err := r.client.AttachSGTIN(ctx, order.ID, []string{code.Raw}); err != nil {
-			r.log.Error("marking code was not attached", "order", order.ID, "error", err)
+			r.noteAttachFailure(order.ID, err)
 			continue
 		}
 		used[code.Raw] = true
 		r.remember(order.ID, code.Raw)
+		marked = append(marked, order)
 		r.log.Info("marking code attached", "order", order.ID, "article", order.Article, "code", maskCode(code.Raw))
 		r.ensureSupply(ctx, order.ID, code.Raw)
+	}
+	r.reportStatuses(ctx, marked)
+}
+
+// ensureSupplyCreated создаёт поставку один раз и возвращает её id.
+func (r *Runner) ensureSupplyCreated(ctx context.Context) string {
+	snap := r.store.Snapshot()
+	if snap.Marking.SupplyID != "" {
+		return snap.Marking.SupplyID
+	}
+	if r.dryRun() {
+		return ""
+	}
+	created, err := r.client.CreateSupply(ctx, r.opts.SupplyName)
+	if err != nil {
+		r.log.Error("supply was not created", "error", err)
+		return ""
+	}
+	if err := r.store.Update(func(st *state.State) { st.Marking.SupplyID = created }); err != nil {
+		r.log.Error("supply id not saved", "error", err)
+	}
+	r.log.Info("supply created", "supply", created, "name", r.opts.SupplyName)
+	return created
+}
+
+// reportStatuses показывает, что WB думает о заданиях: единственный доступный способ
+// увидеть, попало ли задание в поставку, когда чтения состава поставки нет.
+func (r *Runner) reportStatuses(ctx context.Context, orders []wbapi.Order) {
+	ids := make([]int64, 0, len(orders))
+	for _, order := range orders {
+		ids = append(ids, order.ID)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	statuses, err := r.client.OrderStatuses(ctx, ids)
+	if err != nil {
+		r.log.Warn("order statuses are unavailable", "error", err)
+		return
+	}
+	for _, order := range orders {
+		status, ok := statuses[order.ID]
+		if !ok {
+			continue
+		}
+		// задание попало в поставку — значит требования к закреплению кода могли выполниться,
+		// и прошлый отказ стоит повторить: счётчик попыток обнуляется
+		if status.SupplierStatus != "new" {
+			r.resetFailures(order.ID)
+		}
+		r.log.Info("marked order status",
+			"order", order.ID, "article", order.Article,
+			"supplier_status", status.SupplierStatus, "wb_status", status.WBStatus,
+			"transferable", status.IsTransferable)
 	}
 }
 
 // ensureSupply создаёт поставку один раз и складывает в неё задания с закреплёнными кодами.
 func (r *Runner) ensureSupply(ctx context.Context, orderID int64, code string) {
-	if r.opts.DryRun {
+	if r.dryRun() {
+		return
+	}
+	supplyID := r.ensureSupplyCreated(ctx)
+	if supplyID == "" {
 		return
 	}
 	snap := r.store.Snapshot()
-	supplyID := snap.Marking.SupplyID
-	if supplyID == "" {
-		created, err := r.client.CreateSupply(ctx, r.opts.SupplyName)
-		if err != nil {
-			r.log.Error("supply was not created", "error", err)
-			return
-		}
-		supplyID = created
-		if err := r.store.Update(func(st *state.State) { st.Marking.SupplyID = created }); err != nil {
-			r.log.Error("supply id not saved", "error", err)
-		}
-		r.log.Info("supply created", "supply", created)
-	}
 
 	for _, id := range snap.Marking.Attached {
 		if id == orderID {
 			return
 		}
 	}
+	if r.supplyUnsupported {
+		return
+	}
 	if err := r.client.AddOrderToSupply(ctx, supplyID, orderID); err != nil {
+		if errors.Is(err, wbapi.ErrNoSupplyRoute) {
+			r.supplyUnsupported = true
+			r.log.Warn("stand has no route to put an order into a supply: codes are attached, orders stay in new",
+				"supply", supplyID, "order", orderID, "error", err)
+			return
+		}
 		r.log.Error("order was not added to supply", "order", orderID, "supply", supplyID, "error", err)
 		return
 	}
@@ -147,6 +236,69 @@ func (r *Runner) ensureSupply(ctx context.Context, orderID int64, code string) {
 		r.log.Error("supply membership not saved", "error", err)
 	}
 	r.log.Info("order added to supply", "order", orderID, "supply", supplyID, "code", maskCode(code))
+}
+
+// resetOnNewCodes: если файл кодов обновили, прошлые отказы могли устареть.
+func (r *Runner) resetOnNewCodes(codes []Code) {
+	digest := sha256.New()
+	for _, code := range codes {
+		fmt.Fprintf(digest, "%s;", code.Raw)
+	}
+	hash := hex.EncodeToString(digest.Sum(nil))[:16]
+	if hash == r.codesHash {
+		return
+	}
+	first := r.codesHash == ""
+	r.codesHash = hash
+	if first {
+		return
+	}
+	if err := r.store.Update(func(st *state.State) { st.Marking.Failed = nil }); err != nil {
+		r.log.Error("marking failure counters not reset", "error", err)
+		return
+	}
+	r.log.Info("marking codes changed, previous failures are retried", "codes", len(codes))
+}
+
+// resetFailures возвращает задание в работу, когда его состояние изменилось.
+func (r *Runner) resetFailures(orderID int64) {
+	key := strconv.FormatInt(orderID, 10)
+	reset := false
+	if err := r.store.Update(func(st *state.State) {
+		if st.Marking.Failed[key] > 0 {
+			delete(st.Marking.Failed, key)
+			reset = true
+		}
+	}); err != nil {
+		r.log.Error("marking failure counter not reset", "error", err)
+		return
+	}
+	if reset {
+		r.log.Info("order changed state, marking code will be retried", "order", orderID)
+	}
+}
+
+// maxAttachAttempts ограничивает повторы: WB объяснил отказ, повторять его бессмысленно.
+const maxAttachAttempts = 3
+
+func (r *Runner) noteAttachFailure(orderID int64, err error) {
+	key := strconv.FormatInt(orderID, 10)
+	attempts := 0
+	if uerr := r.store.Update(func(st *state.State) {
+		if st.Marking.Failed == nil {
+			st.Marking.Failed = map[string]int{}
+		}
+		st.Marking.Failed[key]++
+		attempts = st.Marking.Failed[key]
+	}); uerr != nil {
+		r.log.Error("marking failure not saved", "error", uerr)
+	}
+	if attempts >= maxAttachAttempts {
+		r.log.Error("marking code was not attached, giving up until restart",
+			"order", orderID, "attempts", attempts, "error", err)
+		return
+	}
+	r.log.Warn("marking code was not attached, will retry", "order", orderID, "attempts", attempts, "error", err)
 }
 
 func (r *Runner) remember(orderID int64, code string) {

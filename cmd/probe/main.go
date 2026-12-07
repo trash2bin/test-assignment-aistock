@@ -2,11 +2,15 @@
 package main
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +32,8 @@ type order struct {
 func main() {
 	orders := flag.Bool("orders", false, "показать новые задания")
 	all := flag.Bool("all", false, "показать все задания")
+	statuses := flag.Bool("statuses", false, "статусы всех заданий")
+	verify := flag.Bool("verify", false, "сверить остатки стенда с выгрузкой по складам")
 	method := flag.String("method", "GET", "HTTP method")
 	body := flag.String("body", "", "request body")
 	flag.Parse()
@@ -35,6 +41,39 @@ func main() {
 	cfg, err := config.Load("")
 	if err != nil {
 		fmt.Println("config:", err)
+		return
+	}
+
+	if *verify {
+		verifyStocks(cfg)
+		return
+	}
+
+	if *statuses {
+		var all struct {
+			Orders []order `json:"orders"`
+		}
+		do(cfg, http.MethodGet, "/api/v3/orders?limit=1000&next=0", "", &all)
+		ids := make([]int64, 0, len(all.Orders))
+		for _, o := range all.Orders {
+			ids = append(ids, o.ID)
+		}
+		body, _ := json.Marshal(map[string]any{"orders": ids})
+		var st struct {
+			Orders []struct {
+				ID             int64  `json:"id"`
+				SupplierStatus string `json:"supplierStatus"`
+				WBStatus       string `json:"wbStatus"`
+			} `json:"orders"`
+		}
+		do(cfg, http.MethodPost, "/api/v3/orders/status", string(body), &st)
+		byID := map[int64]string{}
+		for _, s := range st.Orders {
+			byID[s.ID] = s.SupplierStatus + "/" + s.WBStatus
+		}
+		for _, o := range all.Orders {
+			fmt.Printf("  id=%d article=%s sku=%v status=%s created=%s\n", o.ID, o.Article, o.SKUs, byID[o.ID], o.CreatedAt)
+		}
 		return
 	}
 
@@ -61,6 +100,98 @@ func main() {
 
 	for _, path := range flag.Args() {
 		do(cfg, *method, path, *body, nil)
+	}
+}
+
+// сверяет выгрузку со стендом по складам. Остаток свёрнут по размеру так же,
+// как в сервисе: несколько баркодов одного размера дают меньший остаток.
+func verifyStocks(cfg *config.Config) {
+	warehouses := map[string]int64{"Основной": 918681, "Реутов": 888965}
+
+	catalog := map[string]int64{}
+	var st struct {
+		Catalog []struct {
+			ChrtID  int64  `json:"chrtId"`
+			Barcode string `json:"barcode"`
+		} `json:"catalog"`
+	}
+	raw, err := os.ReadFile("data/state.json")
+	if err != nil {
+		fmt.Println("состояние:", err)
+		return
+	}
+	_ = json.Unmarshal(raw, &st)
+	for _, c := range st.Catalog {
+		if _, seen := catalog[c.Barcode]; !seen {
+			catalog[c.Barcode] = c.ChrtID
+		}
+	}
+
+	file, err := os.Open("stocks-v3.csv")
+	if err != nil {
+		fmt.Println("файл:", err)
+		return
+	}
+	defer file.Close()
+	reader := csv.NewReader(file)
+	reader.Comma = ';'
+	records, _ := reader.ReadAll()
+
+	expected := map[string]map[int64]int{}
+	for i, rec := range records {
+		if i == 0 || len(rec) < 3 {
+			continue
+		}
+		amount, err := strconv.Atoi(strings.TrimSpace(rec[2]))
+		if err != nil {
+			continue
+		}
+		chrtID, ok := catalog[rec[0]]
+		if !ok {
+			continue
+		}
+		if expected[rec[1]] == nil {
+			expected[rec[1]] = map[int64]int{}
+		}
+		if current, seen := expected[rec[1]][chrtID]; !seen || amount < current {
+			expected[rec[1]][chrtID] = amount
+		}
+	}
+
+	for alias, wh := range warehouses {
+		want := expected[alias]
+		ids := make([]int64, 0, len(want))
+		for chrtID := range want {
+			ids = append(ids, chrtID)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		step := len(ids)/40 + 1
+		sampled := make([]int64, 0, 40)
+		for i := 0; i < len(ids) && len(sampled) < 40; i += step {
+			sampled = append(sampled, ids[i])
+		}
+
+		body, _ := json.Marshal(map[string]any{"chrtIds": sampled})
+		var got struct {
+			Stocks []struct {
+				ChrtID int64 `json:"chrtId"`
+				Amount int   `json:"amount"`
+			} `json:"stocks"`
+		}
+		do(cfg, http.MethodPost, fmt.Sprintf("/api/v3/stocks/%d", wh), string(body), &got)
+		actual := map[int64]int{}
+		for _, s := range got.Stocks {
+			actual[s.ChrtID] = s.Amount
+		}
+		mismatch := 0
+		for _, chrtID := range sampled {
+			if actual[chrtID] != want[chrtID] {
+				mismatch++
+				fmt.Printf("  РАСХОЖДЕНИЕ chrtId %d: в файле %d, на стенде %d\n", chrtID, want[chrtID], actual[chrtID])
+			}
+		}
+		fmt.Printf("%s (склад %d): проверено %d из %d размеров, расхождений %d\n",
+			alias, wh, len(sampled), len(want), mismatch)
 	}
 }
 

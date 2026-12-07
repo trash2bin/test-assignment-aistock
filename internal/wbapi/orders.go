@@ -3,16 +3,22 @@ package wbapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 )
 
 const (
-	ordersNewPath  = "/api/v3/orders/new"
-	suppliesPath   = "/api/v3/supplies"
-	orderSgtinPath = "/api/v3/orders/%d/meta/sgtin"
+	ordersNewPath    = "/api/v3/orders/new"
+	suppliesPath     = "/api/v3/supplies"
+	orderSgtinPath   = "/api/v3/orders/%d/meta/sgtin"
+	ordersStatusPath = "/api/v3/orders/status"
 )
+
+// ErrNoSupplyRoute — на стенде нет маршрута добавления задания в поставку.
+// Это не ошибка данных, а отсутствующая возможность: её надо назвать, а не обходить догадками.
+var ErrNoSupplyRoute = errors.New("supply attach route is not supported")
 
 // сборочное задание в объёме, нужном для маркировки.
 type Order struct {
@@ -63,6 +69,33 @@ func (c *Client) AttachSGTIN(ctx context.Context, orderID int64, codes []string)
 	return c.doJSON(ctx, c.market, http.MethodPut, url, body, nil)
 }
 
+// статус задания у продавца и на стороне WB: единственный способ увидеть,
+// попало ли задание в поставку, если чтения состава поставки нет.
+type OrderStatus struct {
+	ID             int64  `json:"id"`
+	SupplierStatus string `json:"supplierStatus"`
+	WBStatus       string `json:"wbStatus"`
+	IsTransferable bool   `json:"isTransferable"`
+}
+
+func (c *Client) OrderStatuses(ctx context.Context, ids []int64) (map[int64]OrderStatus, error) {
+	body := struct {
+		Orders []int64 `json:"orders"`
+	}{Orders: ids}
+	var out struct {
+		Orders []OrderStatus `json:"orders"`
+	}
+	url := c.cfg.MarketplaceURL + ordersStatusPath
+	if err := c.doJSON(ctx, c.market, http.MethodPost, url, body, &out); err != nil {
+		return nil, err
+	}
+	statuses := make(map[int64]OrderStatus, len(out.Orders))
+	for _, status := range out.Orders {
+		statuses[status.ID] = status
+	}
+	return statuses, nil
+}
+
 func (c *Client) CreateSupply(ctx context.Context, name string) (string, error) {
 	body := struct {
 		Name string `json:"name"`
@@ -110,7 +143,7 @@ func (c *Client) AddOrderToSupply(ctx context.Context, supplyID string, orderID 
 		}
 		return err
 	}
-	return fmt.Errorf("маршрут добавления задания в поставку не найден: %w", lastErr)
+	return fmt.Errorf("%w: %w", ErrNoSupplyRoute, lastErr)
 }
 
 const supplyAttachVariants = 2
