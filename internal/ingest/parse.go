@@ -19,7 +19,7 @@ const extraColumnWarnings = 5
 func Parse(path string, opts Options) (*Snapshot, error) {
 	opts = opts.withDefaults()
 
-	rf, err := readStable(path, opts.ReadAttempts)
+	rf, err := readStable(path, opts.ReadAttempts, opts.MaxBytes)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		snap := newEmpty(path, "файл выгрузки отсутствует")

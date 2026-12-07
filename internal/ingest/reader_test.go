@@ -85,3 +85,35 @@ func TestReadStableNoticesReplacedFile(t *testing.T) {
 		t.Fatal("подмена файла должна быть видна по inode")
 	}
 }
+
+func TestParseRejectsOversizedExport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stocks.csv")
+	body := []byte("Баркод;Остаток\r\n4670000000001;5\r\n")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Parse(path, Options{MaxBytes: 8})
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("ожидали ErrTooLarge, получили %v", err)
+	}
+	if !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("отказ по размеру должен останавливать проход, а не обнулять склад: %v", err)
+	}
+}
+
+func TestParseAcceptsExportAtLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stocks.csv")
+	body := []byte("Баркод;Остаток\r\n4670000000001;5\r\n")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := Parse(path, Options{MaxBytes: len(body)})
+	if err != nil {
+		t.Fatalf("файл ровно по пределу должен читаться: %v", err)
+	}
+	if len(snap.Positions) != 1 || snap.Positions[0].Amount != 5 {
+		t.Fatalf("позиции потерялись: %+v", snap.Positions)
+	}
+}

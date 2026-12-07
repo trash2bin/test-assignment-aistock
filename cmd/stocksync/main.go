@@ -307,6 +307,7 @@ func ingestOptions(cfg *config.Config) ingest.Options {
 		MaxAmount:            cfg.MaxAmount,
 		MaxBadRatio:          cfg.MaxBadRatio,
 		ReadAttempts:         2,
+		MaxBytes:             cfg.MaxExportMB << 20,
 	}
 }
 

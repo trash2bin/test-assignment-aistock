@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -35,7 +36,8 @@ type rawFile struct {
 
 // читает файл и сверяет размер с mtime до и после чтения.
 // Если выгрузка пишется прямо сейчас, делается ещё одна попытка: половина файла хуже, чем ничего.
-func readStable(path string, attempts int) (*rawFile, error) {
+// Файл больше maxBytes не читается вовсе: гигабайтная выгрузка иначе съест память процесса.
+func readStable(path string, attempts, maxBytes int) (*rawFile, error) {
 	if attempts < 1 {
 		attempts = 1
 	}
@@ -44,6 +46,9 @@ func readStable(path string, attempts int) (*rawFile, error) {
 		before, err := os.Stat(path)
 		if err != nil {
 			return nil, err
+		}
+		if maxBytes > 0 && before.Size() > int64(maxBytes) {
+			return nil, fmt.Errorf("%w: %s при пределе %s", ErrTooLarge, humanSize(before.Size()), humanSize(int64(maxBytes)))
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -132,4 +137,19 @@ func firstNonEmptyLine(text string) string {
 		}
 	}
 	return ""
+}
+
+// размер выгрузки человеческими словами: сообщение читает менеджер, а не программист.
+func humanSize(bytes int64) string {
+	if bytes < 1024 {
+		return fmt.Sprintf("%d Б", bytes)
+	}
+	units := []string{"КБ", "МБ", "ГБ", "ТБ"}
+	value := float64(bytes)
+	unit := -1
+	for value >= 1024 && unit < len(units)-1 {
+		value /= 1024
+		unit++
+	}
+	return fmt.Sprintf("%.1f %s", value, units[unit])
 }

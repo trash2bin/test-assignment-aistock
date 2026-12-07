@@ -104,6 +104,7 @@ type Config struct {
 	InvalidBarcodePolicy string  `json:"invalid_barcode_policy"`
 	MaxBadRatio          float64 `json:"max_bad_ratio"`
 	MaxAmount            int     `json:"max_amount"`
+	MaxExportMB          int     `json:"max_export_mb"`
 
 	HTTPTimeout     Duration `json:"http_timeout"`
 	ConnectTimeout  Duration `json:"connect_timeout"`
@@ -156,6 +157,7 @@ func Defaults() *Config {
 		InvalidBarcodePolicy: BarcodeSkip,
 		MaxBadRatio:          0.05,
 		MaxAmount:            100000,
+		MaxExportMB:          64,
 
 		HTTPTimeout:     Duration(30 * time.Second),
 		ConnectTimeout:  Duration(10 * time.Second),
@@ -314,6 +316,7 @@ var envBindings = []struct {
 	{"INVALID_BARCODE_POLICY", setStr(func(c *Config) *string { return &c.InvalidBarcodePolicy })},
 	{"MAX_BAD_RATIO", setFloat(func(c *Config) *float64 { return &c.MaxBadRatio })},
 	{"MAX_AMOUNT", setInt(func(c *Config) *int { return &c.MaxAmount })},
+	{"MAX_EXPORT_MB", setInt(func(c *Config) *int { return &c.MaxExportMB })},
 
 	{"HTTP_TIMEOUT", setDur(func(c *Config) *Duration { return &c.HTTPTimeout })},
 	{"CONNECT_TIMEOUT", setDur(func(c *Config) *Duration { return &c.ConnectTimeout })},
@@ -424,6 +427,9 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxAmount <= 0 {
 		p = append(p, "MAX_AMOUNT должен быть положительным")
+	}
+	if c.MaxExportMB < 1 || c.MaxExportMB > 4096 {
+		p = append(p, "MAX_EXPORT_MB должен быть в диапазоне [1, 4096]")
 	}
 	if c.HTTPTimeout.D() <= 0 {
 		p = append(p, "HTTP_TIMEOUT должен быть положительным")

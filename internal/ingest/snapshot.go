@@ -48,11 +48,16 @@ const (
 	defaultMaxAmt  = 100000
 	defaultBadRate = 0.05
 	defaultRetries = 2
+	// выгрузка на 3038 строк весит 55 КБ: 64 МБ — это в тысячу раз больше,
+	// а гигабайтный файл складской программы в память целиком не влезает
+	defaultMaxBytes = 64 << 20
 )
 
 var (
 	// файл есть, но прочитать нельзя: проход пропускается, обнуления нет.
 	ErrUnreadable = errors.New("export file is unreadable")
+	// файл больше предела: читать его целиком нельзя, склад не трогаем.
+	ErrTooLarge = errors.New("export file is too large")
 	// при политике skip_pass одна битая строка отменяет весь проход.
 	ErrBadBarcode = errors.New("invalid barcode with skip_pass policy")
 )
@@ -65,6 +70,7 @@ type Options struct {
 	MaxAmount            int
 	MaxBadRatio          float64
 	ReadAttempts         int
+	MaxBytes             int
 }
 
 func (o Options) withDefaults() Options {
@@ -85,6 +91,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.ReadAttempts <= 0 {
 		o.ReadAttempts = defaultRetries
+	}
+	if o.MaxBytes <= 0 {
+		o.MaxBytes = defaultMaxBytes
 	}
 	return o
 }

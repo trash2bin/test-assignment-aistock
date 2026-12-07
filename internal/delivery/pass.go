@@ -524,6 +524,11 @@ func (r *Runner) handleParseError(ctx context.Context, pass *state.Pass, err err
 		pass.Warnings = append(pass.Warnings, "битая строка при политике skip_pass: проход отменён, остатки не тронуты")
 		r.log.Warn("pass skipped: bad barcode with skip_pass policy", "error", err)
 		return true
+	case errors.Is(err, ingest.ErrTooLarge):
+		pass.ExportState = state.ExportUnreadable
+		pass.Warnings = append(pass.Warnings, "выгрузка больше предела: остатки не изменяются, проверьте MAX_EXPORT_MB")
+		r.log.Error("pass skipped: export file is too large", "error", err)
+		return true
 	case errors.Is(err, ingest.ErrUnreadable):
 		pass.ExportState = state.ExportUnreadable
 		pass.Warnings = append(pass.Warnings, "файл не читается: остатки в WB не изменяются")

@@ -277,3 +277,23 @@ func TestFutureModTimeDoesNotLookFresh(t *testing.T) {
 		t.Fatal("файл с временем из будущего признан свежим: обнуление сработает раньше срока")
 	}
 }
+
+func TestOversizedExportSkipsPassWithoutZeroing(t *testing.T) {
+	runner, sender, store, _ := testRunner(t, csvOf(barcodeOf(1)+";5"), Options{
+		ZeroConfirmations: 0,
+		// MaxAmount задан, иначе помощник подменит весь Ingest своими умолчаниями
+		Ingest: ingest.Options{MaxAmount: 100000, MaxBytes: 4},
+	})
+
+	pass := runner.Pass(context.Background(), "test")
+
+	if len(sender.batches) != 0 || pass.Sent != 0 || pass.Zeroed != 0 {
+		t.Fatalf("слишком большой файл не должен ничего отправлять: %+v", pass)
+	}
+	if store.Streak() != 0 {
+		t.Fatalf("размер файла не делает выгрузку недостоверной: streak = %d", store.Streak())
+	}
+	if len(pass.Warnings) == 0 {
+		t.Fatal("отказ должен быть виден в предупреждениях")
+	}
+}
