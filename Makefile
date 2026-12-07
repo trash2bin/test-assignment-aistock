@@ -7,6 +7,9 @@ DIST := dist
 ZIP := $(DIST)/stocksync.zip
 MAX_ZIP_MB := 20
 
+# сессия ИИ не хранится в git (19 МБ и она не код), но в архив сдачи входит
+DIST_EXTRA := dialogue-with-agent
+
 run:
 	go run $(PKG)
 
@@ -37,6 +40,10 @@ dist:
 	rm -rf $(DIST)
 	mkdir -p $(DIST)/stocksync
 	git -c core.quotePath=false ls-files > $(DIST)/.files
+	git -c core.quotePath=false ls-files --others --exclude-standard >> $(DIST)/.files
+	@while IFS= read -r f; do if [ -e "$$f" ]; then printf '%s\n' "$$f"; fi; done < $(DIST)/.files > $(DIST)/.files.tmp
+	@mv $(DIST)/.files.tmp $(DIST)/.files
+	@if [ -d $(DIST_EXTRA) ]; then find $(DIST_EXTRA) -type f >> $(DIST)/.files; fi
 	rsync -a --files-from=$(DIST)/.files . $(DIST)/stocksync/
 	rm $(DIST)/.files
 	cp -R .git $(DIST)/stocksync/.git
