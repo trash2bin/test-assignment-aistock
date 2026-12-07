@@ -86,6 +86,17 @@ type PassProblem struct {
 	Raw    string `json:"raw,omitempty"`
 }
 
+// Marking — память о маркировке: созданная поставка, закреплённые коды и задания в поставке.
+// Ключ Orders — номер задания, значение — код Честного знака.
+type Marking struct {
+	SupplyID string            `json:"supplyId,omitempty"`
+	Orders   map[string]string `json:"orders,omitempty"`
+	Attached []int64           `json:"attached,omitempty"`
+	// Failed — сколько раз WB отказал в закреплении кода: без счётчика сервис долбит
+	// один и тот же отказ каждые ORDERS_INTERVAL и съедает лимит.
+	Failed map[string]int `json:"failed,omitempty"`
+}
+
 // всё, что сервис помнит между запусками. Items индексируются строковым chrtId,
 // потому что JSON-ключи всегда строки.
 type State struct {
@@ -104,6 +115,7 @@ type State struct {
 	LastFullResync time.Time        `json:"lastFullResync,omitzero"`
 	LastPass       *Pass            `json:"lastPass,omitempty"`
 	Items          map[string]*Item `json:"items"`
+	Marking        Marking          `json:"marking,omitempty"`
 	Catalog        []CatalogItem    `json:"catalog,omitempty"`
 }
 

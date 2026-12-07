@@ -63,6 +63,13 @@ func Parse(path string, opts Options) (*Snapshot, error) {
 		return nil, err
 	}
 
+	// выгрузка бывает только по одному складу: это не повод обнулять второй
+	if snap.Rows == 0 && snap.WarehouseColumn && opts.WarehouseAlias != "" {
+		snap.NoRowsForWarehouse = true
+		snap.addProblem(0, LevelWarn, fmt.Sprintf("в выгрузке нет строк склада %q: остатки склада не меняются", opts.WarehouseAlias))
+		return snap, nil
+	}
+
 	if snap.Rows == 0 {
 		snap.Empty = true
 		snap.Kind = KindEmpty
@@ -84,9 +91,10 @@ func Parse(path string, opts Options) (*Snapshot, error) {
 
 func (s *Snapshot) parseRows(text string, delim rune, opts Options) error {
 	acc := newAccumulator(opts.MaxAmount)
-	barcodeIdx, amountIdx := 0, 1
+	cols := columns{barcode: 0, amount: 1, warehouse: -1}
 	headerChecked := false
 	extraWarned := 0
+	unknownWarehouse := 0
 
 	for i, rawLine := range strings.Split(text, "\n") {
 		line := i + 1
@@ -99,7 +107,8 @@ func (s *Snapshot) parseRows(text string, delim rune, opts Options) error {
 
 		if !headerChecked {
 			headerChecked = true
-			barcodeIdx, amountIdx = resolveColumns(rec)
+			cols = resolveColumns(rec)
+			s.WarehouseColumn = cols.warehouse >= 0
 			if !looksLikeBarcode(fieldAt(rec, 0)) {
 				continue
 			}
@@ -108,12 +117,33 @@ func (s *Snapshot) parseRows(text string, delim rune, opts Options) error {
 		if allBlank(rec) {
 			continue
 		}
+
+		// склад разбирается до счёта строк: чужие строки не должны портить
+		// оценку достоверности своего склада
+		warehouse := ""
+		if cols.warehouse >= 0 {
+			warehouse = opts.canonicalWarehouse(fieldAt(rec, cols.warehouse))
+			if warehouse == "" {
+				unknownWarehouse++
+				if unknownWarehouse <= extraColumnWarnings {
+					s.addRowProblem(line, LevelWarn, fmt.Sprintf("неизвестный склад %q, строка пропущена", fieldAt(rec, cols.warehouse)), rawLine)
+				}
+				continue
+			}
+			if !opts.keepsWarehouse(warehouse) {
+				continue
+			}
+		}
+		if warehouse == "" && !opts.keepsMissingWarehouse() {
+			continue
+		}
+
 		s.Rows++
 
 		var barcode string
 		ok := false
-		if barcodeIdx < len(rec) {
-			barcode, ok = normalizeBarcode(rec[barcodeIdx])
+		if cols.barcode < len(rec) {
+			barcode, ok = normalizeBarcode(rec[cols.barcode])
 		}
 		if !ok {
 			if opts.InvalidBarcodePolicy == BarcodeSkipPass {
@@ -124,18 +154,18 @@ func (s *Snapshot) parseRows(text string, delim rune, opts Options) error {
 			continue
 		}
 
-		if amountIdx >= len(rec) {
+		if cols.amount >= len(rec) {
 			s.BadRows++
 			s.addRowProblem(line, LevelWarn, "нет колонки с остатком", rawLine)
 			continue
 		}
 
-		if len(rec) > barcodeIdx+1 && len(rec) > amountIdx+1 && extraWarned < extraColumnWarnings {
+		if extraFields(rec, cols) && extraWarned < extraColumnWarnings {
 			extraWarned++
 			s.addRowProblem(line, LevelWarn, "лишние колонки проигнорированы", rawLine)
 		}
 
-		res := parseAmount(rec[amountIdx], opts.MaxAmount)
+		res := parseAmount(rec[cols.amount], opts.MaxAmount)
 		switch {
 		case res.bad && opts.InvalidAmountPolicy == AmountSkip:
 			s.BadRows++
@@ -152,7 +182,7 @@ func (s *Snapshot) parseRows(text string, delim rune, opts Options) error {
 			s.addRowProblem(line, LevelWarn, res.problem, rawLine)
 		}
 
-		acc.add(barcode, res.value, line)
+		acc.add(warehouse, barcode, res.value, line)
 	}
 
 	s.resolveDuplicates(acc, opts)
@@ -197,24 +227,47 @@ func fieldAt(rec []string, idx int) string {
 }
 
 // находит колонки по заголовку; без узнаваемых названий берёт первые две.
-func resolveColumns(header []string) (barcodeIdx, amountIdx int) {
-	barcodeIdx, amountIdx = -1, -1
+func resolveColumns(header []string) columns {
+	cols := columns{barcode: -1, amount: -1, warehouse: -1}
 	for i, field := range header {
 		name := strings.ToLower(strings.TrimSpace(field))
 		switch {
-		case barcodeIdx < 0 && containsAny(name, "баркод", "barcode", "штрих", "sku"):
-			barcodeIdx = i
-		case amountIdx < 0 && containsAny(name, "остат", "количест", "кол-во", "колво", "amount", "qty", "stock", "шт"):
-			amountIdx = i
+		case cols.warehouse < 0 && containsAny(name, "склад", "warehouse"):
+			cols.warehouse = i
+		case cols.barcode < 0 && containsAny(name, "баркод", "barcode", "штрих", "sku"):
+			cols.barcode = i
+		case cols.amount < 0 && containsAny(name, "остат", "количест", "кол-во", "колво", "amount", "qty", "stock", "шт"):
+			cols.amount = i
 		}
 	}
-	if barcodeIdx < 0 {
-		barcodeIdx = 0
+	if cols.barcode < 0 {
+		cols.barcode = 0
 	}
-	if amountIdx < 0 || amountIdx == barcodeIdx {
-		amountIdx = barcodeIdx + 1
+	if cols.amount < 0 || cols.amount == cols.barcode {
+		cols.amount = cols.barcode + 1
+		if cols.amount == cols.warehouse {
+			cols.amount++
+		}
 	}
-	return barcodeIdx, amountIdx
+	return cols
+}
+
+// номера колонок выгрузки. Индексы -1 означают «колонки нет».
+type columns struct {
+	barcode   int
+	amount    int
+	warehouse int
+}
+
+// лишние данные в строке — это не ошибка, но о них стоит сказать в отчёте.
+func extraFields(rec []string, cols columns) bool {
+	known := 0
+	for _, idx := range []int{cols.barcode, cols.amount, cols.warehouse} {
+		if idx >= 0 && idx < len(rec) {
+			known++
+		}
+	}
+	return len(rec) > known
 }
 
 func containsAny(s string, subs ...string) bool {
@@ -336,6 +389,7 @@ func parseAmount(raw string, maxAmount int) amountResult {
 type duplicateEntry struct {
 	first, last, min, max, sum int
 	lines                      []int
+	warehouse                  string
 }
 
 type accumulator struct {
@@ -348,14 +402,16 @@ func newAccumulator(maxAmount int) *accumulator {
 	return &accumulator{byBarcode: map[string]*duplicateEntry{}, maxAmount: maxAmount}
 }
 
-func (a *accumulator) add(barcode string, amount, line int) {
-	entry, ok := a.byBarcode[barcode]
+// один баркод может стоять на двух складах: ключ включает склад, иначе остатки складов схлопнутся.
+func (a *accumulator) add(warehouse, barcode string, amount, line int) {
+	key := warehouse + "\x00" + barcode
+	entry, ok := a.byBarcode[key]
 	if !ok {
-		a.byBarcode[barcode] = &duplicateEntry{
+		a.byBarcode[key] = &duplicateEntry{
 			first: amount, last: amount, min: amount, max: amount, sum: amount,
-			lines: []int{line},
+			lines: []int{line}, warehouse: warehouse,
 		}
-		a.order = append(a.order, barcode)
+		a.order = append(a.order, key)
 		return
 	}
 	entry.last = amount
@@ -367,9 +423,10 @@ func (a *accumulator) add(barcode string, amount, line int) {
 
 // сводит повторяющиеся баркоды одной политикой и фиксирует каждый случай в отчёте.
 func (s *Snapshot) resolveDuplicates(a *accumulator, opts Options) {
-	for _, barcode := range a.order {
-		entry := a.byBarcode[barcode]
+	for _, key := range a.order {
+		entry := a.byBarcode[key]
 		amount := entry.min
+		barcode := strings.TrimPrefix(key, entry.warehouse+"\x00")
 		if len(entry.lines) > 1 {
 			switch opts.DuplicatePolicy {
 			case DupLast:
@@ -383,7 +440,7 @@ func (s *Snapshot) resolveDuplicates(a *accumulator, opts Options) {
 				"баркод %s встречается %d раза (строки %s), взят остаток %d — %s",
 				barcode, len(entry.lines), lineList(entry.lines), amount, policyText(opts.DuplicatePolicy)))
 		}
-		s.Positions = append(s.Positions, Position{Barcode: barcode, Amount: amount, Line: entry.lines[0]})
+		s.Positions = append(s.Positions, Position{Barcode: barcode, Amount: amount, Line: entry.lines[0], Warehouse: entry.warehouse})
 	}
 }
 

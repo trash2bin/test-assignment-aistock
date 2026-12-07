@@ -18,6 +18,7 @@ import (
 	"stocksync/internal/ingest"
 	"stocksync/internal/logging"
 	"stocksync/internal/mapping"
+	"stocksync/internal/marking"
 	"stocksync/internal/state"
 	"stocksync/internal/wbapi"
 	"stocksync/internal/web"
@@ -132,7 +133,12 @@ func senderFor(cfg *config.Config, client *wbapi.Client, log *slog.Logger) deliv
 func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store, dryRun bool) {
 	client := clientFor(cfg, log)
 	refresher := refresherFor(cfg, log, st, client)
-	runner := buildRunner(cfg, log, st, client, refresher, dryRun)
+	warehouses, err := buildWarehouses(cfg, log, st, client, refresher, dryRun)
+	if err != nil {
+		log.Error("warehouses are not available", "error", err)
+		return
+	}
+	runner := warehouses[0].runner
 
 	actions := &web.Actions{
 		Runner:      runner,
@@ -143,7 +149,7 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 		Locked:      cfg.DryRun,
 		Log:         log,
 	}
-	webServer, err := web.NewServer(cfg.WebAddr, webOptions(ctx, cfg, log, st, runner, client, dryRun), st, log, web.Deps{Actions: actions, Base: ctx})
+	webServer, err := web.NewServer(cfg.WebAddr, webOptions(ctx, cfg, log, st, warehouses, client, dryRun), st, log, web.Deps{Actions: actions, Base: ctx})
 	if err != nil {
 		log.Error("web ui is not available", "error", err)
 	} else {
@@ -167,7 +173,29 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 			log.Error("watcher stopped", "error", err)
 		}
 	}()
-	go runner.Run(ctx, signals)
+	// склады проходят по очереди: лимит запросов общий на токен, параллельность ничего не ускоряет
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case signal := <-signals:
+				for _, warehouse := range warehouses {
+					warehouse.runner.Pass(ctx, string(signal))
+				}
+			}
+		}
+	}()
+
+	markingRunner := marking.NewRunner(marking.Options{
+		CodesPath:  cfg.MarkingCodesPath,
+		Articles:   cfg.MarkedArticles,
+		SupplyName: cfg.SupplyName,
+		Interval:   cfg.OrdersInterval.D(),
+		DryRun:     dryRun,
+		DryRunFunc: runner.DryRun,
+	}, client, st, log)
+	go markingRunner.Run(ctx)
 
 	signals <- delivery.SignalStart
 	<-ctx.Done()
@@ -177,18 +205,25 @@ func runSync(ctx context.Context, cfg *config.Config, log *slog.Logger, st *stat
 func runOnce(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store, dryRun bool) error {
 	client := clientFor(cfg, log)
 	refresher := refresherFor(cfg, log, st, client)
-	runner := buildRunner(cfg, log, st, client, refresher, dryRun)
+	warehouses, err := buildWarehouses(cfg, log, st, client, refresher, dryRun)
+	if err != nil {
+		return err
+	}
 
-	pass := runner.Pass(ctx, "ручной запуск")
-	printPass(pass)
-	if pass.Failed > 0 {
-		return fmt.Errorf("проход завершён с ошибками: не отправлено позиций %d", pass.Failed)
+	failed := 0
+	for _, warehouse := range warehouses {
+		pass := warehouse.runner.Pass(ctx, "ручной запуск")
+		printPass(warehouse.label(), pass)
+		failed += pass.Failed
+	}
+	if failed > 0 {
+		return fmt.Errorf("проход завершён с ошибками: не отправлено позиций %d", failed)
 	}
 	return nil
 }
 
-func printPass(pass state.Pass) {
-	fmt.Printf("проход %s, %.1f с\n", pass.Reason, float64(pass.DurationMS)/1000)
+func printPass(label string, pass state.Pass) {
+	fmt.Printf("проход %s (%s), %.1f с\n", pass.Reason, label, float64(pass.DurationMS)/1000)
 	if pass.DryRun {
 		fmt.Println("режим dry-run: остатки в WB не изменялись")
 	}
@@ -211,11 +246,48 @@ func refresherFor(cfg *config.Config, log *slog.Logger, st *state.Store, client 
 	}, cached, cachedAt)
 }
 
-func buildRunner(cfg *config.Config, log *slog.Logger, st *state.Store,
-	client *wbapi.Client, refresher *mapping.Refresher, dryRun bool) *delivery.Runner {
-	return delivery.NewRunner(delivery.Options{
+// warehouseRunner — один склад: своё состояние, своя очередь, общий каталог и общий клиент.
+type warehouseRunner struct {
+	warehouse config.Warehouse
+	store     *state.Store
+	runner    *delivery.Runner
+}
+
+func (w warehouseRunner) label() string {
+	if w.warehouse.Alias == "" {
+		return fmt.Sprintf("склад %d", w.warehouse.ID)
+	}
+	return fmt.Sprintf("%s, склад %d", w.warehouse.Alias, w.warehouse.ID)
+}
+
+// собирает по раннеру на склад. Первый склад работает с основным файлом состояния,
+// чтобы проверки и интерфейс продолжали смотреть в привычное место.
+func buildWarehouses(cfg *config.Config, log *slog.Logger, primary *state.Store,
+	client *wbapi.Client, refresher *mapping.Refresher, dryRun bool) ([]warehouseRunner, error) {
+	out := make([]warehouseRunner, 0, len(cfg.Warehouses))
+	for i, warehouse := range cfg.Warehouses {
+		store := primary
+		if i > 0 {
+			opened, err := state.Open(cfg.StatePathFor(warehouse.ID))
+			if err != nil {
+				return nil, err
+			}
+			store = opened
+		}
+		out = append(out, warehouseRunner{
+			warehouse: warehouse,
+			store:     store,
+			runner: delivery.NewRunner(runnerOptions(cfg, warehouse, dryRun), log, store,
+				refresher, senderFor(cfg, client, log), client),
+		})
+	}
+	return out, nil
+}
+
+func runnerOptions(cfg *config.Config, warehouse config.Warehouse, dryRun bool) delivery.Options {
+	return delivery.Options{
 		StocksPath:        cfg.StocksPath,
-		WarehouseID:       cfg.WarehouseID,
+		WarehouseID:       warehouse.ID,
 		BatchSize:         cfg.BatchSize,
 		SmallDelta:        cfg.SmallDelta,
 		SendMode:          cfg.SendMode,
@@ -231,15 +303,17 @@ func buildRunner(cfg *config.Config, log *slog.Logger, st *state.Store,
 		ZeroScope:         cfg.ZeroScope,
 		ZeroConfirmations: cfg.ZeroConfirmations,
 		StaleAfter:        cfg.StaleAfter.D(),
-		Ingest:            ingestOptions(cfg),
-	}, log, st, refresher, senderFor(cfg, client, log), client)
+		Ingest:            ingestOptions(cfg, warehouse),
+	}
 }
 
 func webOptions(ctx context.Context, cfg *config.Config, log *slog.Logger, st *state.Store,
-	runner *delivery.Runner, client *wbapi.Client, dryRun bool) web.Options {
+	warehouses []warehouseRunner, client *wbapi.Client, dryRun bool) web.Options {
+	names := warehouseNames(ctx, client, log)
 	return web.Options{
 		WarehouseID:     cfg.WarehouseID,
-		WarehouseName:   warehouseName(ctx, client, cfg, log),
+		WarehouseName:   names[cfg.WarehouseID],
+		Warehouses:      warehouseCards(warehouses, names),
 		DryRun:          dryRun,
 		StaleAfter:      cfg.StaleAfter.D(),
 		ZeroWait:        cfg.ZeroConfirmations,
@@ -251,28 +325,65 @@ func webOptions(ctx context.Context, cfg *config.Config, log *slog.Logger, st *s
 		VerifyAfterSend: cfg.VerifyAfterSend,
 		TokenWarnDays:   cfg.TokenWarnDays,
 		Runtime: web.Runtime{
-			QueueDepth:  func() int { return runner.Stats().QueueDepth },
-			AuthFailed:  func() bool { return runner.Stats().AuthFailed },
+			QueueDepth:  func() int { return warehouses[0].runner.Stats().QueueDepth },
+			AuthFailed:  func() bool { return warehouses[0].runner.Stats().AuthFailed },
 			Limiter:     client.RateState,
-			PassStarted: func() time.Time { return runner.Stats().PassStarted },
-			DryRun:      runner.DryRun,
+			PassStarted: func() time.Time { return warehouses[0].runner.Stats().PassStarted },
+			DryRun:      warehouses[0].runner.DryRun,
 		},
 	}
 }
 
-// имя склада нужно только для страницы: без него интерфейс покажет один номер.
-func warehouseName(ctx context.Context, client *wbapi.Client, cfg *config.Config, log *slog.Logger) string {
-	warehouses, err := client.Warehouses(ctx)
+// имена складов нужны только странице: без них интерфейс покажет одни номера.
+func warehouseNames(ctx context.Context, client *wbapi.Client, log *slog.Logger) map[int64]string {
+	names := make(map[int64]string)
+	list, err := client.Warehouses(ctx)
 	if err != nil {
-		log.Debug("warehouse name is unavailable", "error", err)
-		return ""
+		log.Debug("warehouse names are unavailable", "error", err)
+		return names
 	}
-	for _, warehouse := range warehouses {
-		if warehouse.ID == cfg.WarehouseID {
-			return warehouse.Name
+	for _, warehouse := range list {
+		names[warehouse.ID] = warehouse.Name
+	}
+	return names
+}
+
+// строка таблицы складов: сколько позиций помнит сервис и чем закончился последний проход.
+func warehouseCards(list []warehouseRunner, names map[int64]string) []web.WarehouseCard {
+	msk := time.FixedZone("MSK", 3*60*60)
+	cards := make([]web.WarehouseCard, 0, len(list))
+	for _, wr := range list {
+		snap := wr.store.Snapshot()
+		label := names[wr.warehouse.ID]
+		if label == "" {
+			label = wr.label()
+		} else if wr.warehouse.Alias != "" {
+			label = label + " · " + wr.warehouse.Alias
 		}
+		card := web.WarehouseCard{ID: wr.warehouse.ID, Label: label, Items: len(snap.Items), State: "ok"}
+		for _, item := range snap.Items {
+			if item == nil {
+				continue
+			}
+			if item.LastError != "" {
+				card.Errors++
+			}
+			if !item.SentAt.IsZero() && item.Sent == item.Desired {
+				card.Synced++
+			}
+		}
+		if snap.LastPass == nil {
+			card.State = "warn"
+		} else {
+			card.LastPassMSK = snap.LastPass.StartedAt.In(msk).Format("02.01 15:04")
+			card.Zeroed = snap.LastPass.Zeroed
+			if card.Errors > 0 || card.Zeroed > 0 {
+				card.State = "warn"
+			}
+		}
+		cards = append(cards, card)
 	}
-	return ""
+	return cards
 }
 
 // проход в режиме per_item идёт по секунде на позицию: порог «завис» должен это учитывать,
@@ -299,8 +410,11 @@ func clientFor(cfg *config.Config, log *slog.Logger) *wbapi.Client {
 	}, log)
 }
 
-func ingestOptions(cfg *config.Config) ingest.Options {
+func ingestOptions(cfg *config.Config, warehouse config.Warehouse) ingest.Options {
 	return ingest.Options{
+		WarehouseAlias:       warehouse.Alias,
+		KnownWarehouses:      cfg.WarehouseAliases(),
+		DefaultWarehouse:     len(cfg.Warehouses) > 0 && cfg.Warehouses[0].ID == warehouse.ID,
 		DuplicatePolicy:      cfg.DuplicatePolicy,
 		InvalidAmountPolicy:  cfg.InvalidAmountPolicy,
 		InvalidBarcodePolicy: cfg.InvalidBarcodePolicy,
@@ -333,7 +447,7 @@ func dumpCatalog(ctx context.Context, cfg *config.Config, log *slog.Logger, st *
 		catalog.Cards, len(catalog.ByChrtID), catalog.Skus, len(catalog.Conflicts),
 		time.Since(started).Round(time.Millisecond))
 
-	snapshot, err := ingest.Parse(cfg.StocksPath, ingestOptions(cfg))
+	snapshot, err := ingest.Parse(cfg.StocksPath, ingestOptions(cfg, cfg.Warehouses[0]))
 	if err != nil {
 		return err
 	}

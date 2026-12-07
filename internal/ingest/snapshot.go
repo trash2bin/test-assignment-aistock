@@ -71,6 +71,12 @@ type Options struct {
 	MaxBadRatio          float64
 	ReadAttempts         int
 	MaxBytes             int
+	// WarehouseAlias — склад, который обслуживает этот разбор: строки других складов отбрасываются.
+	// KnownWarehouses — склады из конфига: имя вне списка считается ошибкой выгрузки, а не поводом угадывать.
+	WarehouseAlias  string
+	KnownWarehouses []string
+	// DefaultWarehouse получает строки без колонки склада (выгрузка старого формата).
+	DefaultWarehouse bool
 }
 
 func (o Options) withDefaults() Options {
@@ -107,32 +113,39 @@ type Problem struct {
 }
 
 // итоговая позиция снапшота: уникальный баркод и остаток после всех политик.
+// Склад пустой, если в выгрузке нет колонки склада: такая позиция идёт на основной склад.
 type Position struct {
-	Barcode string `json:"barcode"`
-	Amount  int    `json:"amount"`
-	Line    int    `json:"line"`
+	Barcode   string `json:"barcode"`
+	Amount    int    `json:"amount"`
+	Line      int    `json:"line"`
+	Warehouse string `json:"warehouse,omitempty"`
 }
 
 // результат одного чтения выгрузки. Empty означает «данных нет или им нельзя верить»:
 // доставка в этом случае обнуляет остатки, а не оставляет старые. Ошибка чтения сюда не попадает.
 type Snapshot struct {
-	Kind        string     `json:"kind"`
-	Source      string     `json:"source"`
-	ReadAt      time.Time  `json:"readAt"`
-	ModTime     time.Time  `json:"modTime"`
-	Size        int64      `json:"size"`
-	Hash        string     `json:"hash"`
-	Encoding    string     `json:"encoding"`
-	Delimiter   string     `json:"delimiter"`
-	Rows        int        `json:"rows"`
-	BadRows     int        `json:"badRows"`
-	BadRatio    float64    `json:"badRatio"`
-	Reliable    bool       `json:"reliable"`
-	Empty       bool       `json:"empty"`
-	EmptyReason string     `json:"emptyReason,omitempty"`
-	Positions   []Position `json:"positions"`
-	Problems    []Problem  `json:"problems"`
-	Omitted     int        `json:"omittedProblems,omitempty"`
+	Kind        string    `json:"kind"`
+	Source      string    `json:"source"`
+	ReadAt      time.Time `json:"readAt"`
+	ModTime     time.Time `json:"modTime"`
+	Size        int64     `json:"size"`
+	Hash        string    `json:"hash"`
+	Encoding    string    `json:"encoding"`
+	Delimiter   string    `json:"delimiter"`
+	Rows        int       `json:"rows"`
+	BadRows     int       `json:"badRows"`
+	BadRatio    float64   `json:"badRatio"`
+	Reliable    bool      `json:"reliable"`
+	Empty       bool      `json:"empty"`
+	EmptyReason string    `json:"emptyReason,omitempty"`
+	// WarehouseColumn — в файле была колонка склада: значит отсутствие строк для склада
+	// означает «этого склада нет в выгрузке», а не «выгрузка пуста».
+	WarehouseColumn bool `json:"warehouseColumn,omitempty"`
+	// NoRowsForWarehouse — файл прочитан, но строк нужного склада в нём нет.
+	NoRowsForWarehouse bool       `json:"noRowsForWarehouse,omitempty"`
+	Positions          []Position `json:"positions"`
+	Problems           []Problem  `json:"problems"`
+	Omitted            int        `json:"omittedProblems,omitempty"`
 	// ошибки за пределами списка: иначе усечённый отчёт выглядит безобидно, хотя склад обнуляется
 	CriticalOmitted int `json:"criticalOmitted,omitempty"`
 }
@@ -214,3 +227,34 @@ func truncate(s string, n int) string {
 }
 
 func percent(v float64) string { return fmt.Sprintf("%.1f%%", v*100) }
+
+// имя склада из выгрузки приводится к написанию из конфига: иначе «реутов» и «Реутов»
+// станут двумя разными складами. Пустой ответ означает «такого склада в конфиге нет».
+func (o Options) canonicalWarehouse(raw string) string {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return ""
+	}
+	if len(o.KnownWarehouses) == 0 {
+		return name
+	}
+	for _, known := range o.KnownWarehouses {
+		if strings.EqualFold(known, name) {
+			return known
+		}
+	}
+	return ""
+}
+
+// строка без колонки склада идёт на основной склад: иначе выгрузка старого формата
+// перестала бы читаться после появления второго склада.
+func (o Options) keepsMissingWarehouse() bool {
+	return o.DefaultWarehouse || o.WarehouseAlias == ""
+}
+
+func (o Options) keepsWarehouse(name string) bool {
+	if o.WarehouseAlias == "" {
+		return true
+	}
+	return strings.EqualFold(name, o.WarehouseAlias)
+}

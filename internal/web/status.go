@@ -37,9 +37,24 @@ type Runtime struct {
 	DryRun      func() bool
 }
 
+// WarehouseCard — строка таблицы складов: на странице их теперь может быть несколько.
+type WarehouseCard struct {
+	ID          int64  `json:"id"`
+	Label       string `json:"label"`
+	Items       int    `json:"items"`
+	LastPassMSK string `json:"lastPassMsk,omitempty"`
+	// Synced — позиции, у которых отправленный остаток совпал с желаемым:
+	// это состояние склада, а не результат последнего прохода
+	Synced int    `json:"synced"`
+	Errors int    `json:"errors"`
+	Zeroed int    `json:"zeroed"`
+	State  string `json:"state"`
+}
+
 type Options struct {
 	WarehouseID   int64
 	WarehouseName string
+	Warehouses    []WarehouseCard
 	DryRun        bool
 	StaleAfter    time.Duration
 	ZeroWait      int
@@ -61,11 +76,13 @@ type Status struct {
 	NextPassMSK  string    `json:"nextPassMsk,omitempty"`
 	Health       string    `json:"health"`
 	// меняется только при смене структуры страницы: числа обновляются на месте
-	ReloadKey string    `json:"reloadKey"`
-	Warehouse Warehouse `json:"warehouse"`
-	Mode      Mode      `json:"mode"`
-	File      File      `json:"file"`
-	LastPass  *Pass     `json:"lastPass,omitempty"`
+	ReloadKey  string          `json:"reloadKey"`
+	Warehouse  Warehouse       `json:"warehouse"`
+	Warehouses []WarehouseCard `json:"warehouses,omitempty"`
+	Marking    MarkingView     `json:"marking,omitempty"`
+	Mode       Mode            `json:"mode"`
+	File       File            `json:"file"`
+	LastPass   *Pass           `json:"lastPass,omitempty"`
 	// Token — срок действия токена, если он известен из последней проверки
 	Token   Token   `json:"token,omitempty"`
 	Catalog Catalog `json:"catalog"`
@@ -94,6 +111,13 @@ type Status struct {
 type Warehouse struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
+}
+
+// Marking — что сервис сделал с маркированными заданиями: поставка и закреплённые коды.
+type MarkingView struct {
+	SupplyID string `json:"supplyId,omitempty"`
+	Orders   int    `json:"orders"`
+	Codes    int    `json:"codes"`
 }
 
 type Mode struct {
@@ -231,11 +255,17 @@ func Build(now time.Time, opts Options, snap state.State) Status {
 		GeneratedAt:  now,
 		GeneratedMSK: formatMSK(now),
 		Warehouse:    Warehouse{ID: opts.WarehouseID, Name: opts.WarehouseName},
-		Mode:         buildMode(opts),
-		File:         buildFile(opts, now),
-		LastPass:     buildPass(snap.LastPass),
-		Catalog:      buildCatalog(snap, now),
-		Counters:     buildCounters(snap),
+		Warehouses:   opts.Warehouses,
+		Marking: MarkingView{
+			SupplyID: snap.Marking.SupplyID,
+			Orders:   len(snap.Marking.Attached),
+			Codes:    len(snap.Marking.Orders),
+		},
+		Mode:     buildMode(opts),
+		File:     buildFile(opts, now),
+		LastPass: buildPass(snap.LastPass),
+		Catalog:  buildCatalog(snap, now),
+		Counters: buildCounters(snap),
 
 		Limiter: buildLimiter(opts, snap.LastPass),
 		Queue:   buildQueue(opts),

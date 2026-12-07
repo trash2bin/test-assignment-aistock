@@ -30,9 +30,9 @@ check: vet race
 clean:
 	rm -rf $(BINARY) dist
 
-# чистое состояние перед ответственным прогоном: сбрасывает память об отправках
+# чистое состояние перед ответственным прогоном: сбрасывает память об отправках по всем складам
 fresh:
-	rm -f data/state.json data/state.json.bak
+	rm -f data/state.json data/state.json.bak data/state-*.json data/state-*.json.bak
 	@echo "состояние удалено: следующий проход отправит всё заново"
 
 # Архив для сдачи: только файлы из git плюс .git, без секретов, данных и артефактов сборки.

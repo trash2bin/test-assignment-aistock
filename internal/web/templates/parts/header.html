@@ -13,7 +13,11 @@
       <span>Синхронизация остатков</span>
     </h1>
     <p class="subtitle">
-      Склад {{.Warehouse.ID}}{{with .Warehouse.Name}} «{{.}}»{{end}}
+      {{if gt (len .Warehouses) 1 -}}
+        Складов: {{len .Warehouses}} — {{range $i, $w := .Warehouses}}{{if $i}}, {{end}}{{$w.Label}}{{end}}
+      {{- else -}}
+        Склад {{.Warehouse.ID}}{{with .Warehouse.Name}} «{{.}}»{{end}}
+      {{- end}}
       <span class="dot">·</span> {{.Mode.Title}}
     </p>
   </div>

@@ -446,6 +446,10 @@ func (r *Runner) Pass(ctx context.Context, reason string) (pass state.Pass) {
 		return pass
 	}
 	pass.ExportState = exportState(snapshot)
+	if snapshot.NoRowsForWarehouse {
+		pass.Warnings = append(pass.Warnings, fmt.Sprintf("в выгрузке нет строк склада %d: остатки не изменяются", r.opts.WarehouseID))
+		return pass
+	}
 	if snapshot.Empty {
 		r.unreliable(ctx, &pass, snapshot.EmptyReason)
 		return pass

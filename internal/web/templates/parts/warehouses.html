@@ -1,0 +1,28 @@
+{{define "warehouses"}}
+{{if or (gt (len .Warehouses) 1) .Marking.SupplyID}}
+<section class="card">
+  <h2>Склады</h2>
+  <p class="hint">Остатки ведутся по складам отдельно: у каждого свой прогресс и своя память об отправках.</p>
+  <table class="table">
+    <thead>
+      <tr><th>Склад</th><th>Позиций</th><th>Синхронизировано</th><th>Последний проход</th><th>Ошибок</th><th>Обнулено</th></tr>
+    </thead>
+    <tbody>
+      {{range .Warehouses}}
+      <tr class="row-{{.State}}">
+        <td>{{.Label}}</td>
+        <td>{{.Items}}</td>
+        <td>{{.Synced}}</td>
+        <td>{{if .LastPassMSK}}{{.LastPassMSK}}{{else}}—{{end}}</td>
+        <td>{{.Errors}}</td>
+        <td>{{.Zeroed}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{with .Marking}}{{if .SupplyID}}
+  <p class="hint">Поставка {{.SupplyID}}: заданий в ней {{.Orders}}, кодов маркировки закреплено {{.Codes}}.</p>
+  {{end}}{{end}}
+</section>
+{{end}}
+{{end}}

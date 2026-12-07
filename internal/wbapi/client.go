@@ -51,6 +51,8 @@ type Client struct {
 	mu          sync.Mutex
 	consec429   int
 	bannedUntil time.Time
+	// рабочий вариант маршрута добавления задания в поставку: 0 — ещё не найден
+	supplyAttach int
 }
 
 func New(cfg Config, log *slog.Logger) *Client {

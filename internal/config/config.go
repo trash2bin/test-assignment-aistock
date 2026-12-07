@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -69,13 +70,20 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(d.String()) }
 
+// Warehouse — склад продавца и имя, под которым он приходит в колонке «склад».
+type Warehouse struct {
+	ID    int64  `json:"id"`
+	Alias string `json:"alias"`
+}
+
 // полный набор настроек сервиса. Поля сгруппированы по смыслу, чтобы README и .env.example читались как один список.
 type Config struct {
-	Token          string `json:"token"`
-	WarehouseID    int64  `json:"warehouse_id"`
-	ContentURL     string `json:"content_url"`
-	MarketplaceURL string `json:"marketplace_url"`
-	CommonURL      string `json:"common_url"`
+	Token          string      `json:"token"`
+	WarehouseID    int64       `json:"warehouse_id"`
+	Warehouses     []Warehouse `json:"warehouses,omitempty"`
+	ContentURL     string      `json:"content_url"`
+	MarketplaceURL string      `json:"marketplace_url"`
+	CommonURL      string      `json:"common_url"`
 
 	StocksPath string `json:"stocks_path"`
 	StatePath  string `json:"state_path"`
@@ -113,6 +121,12 @@ type Config struct {
 	DryRun          bool `json:"dry_run"`
 	FirstRunConfirm bool `json:"first_run_confirm"`
 	Confirmed       bool `json:"confirmed"`
+
+	// маркировка: файл кодов Честного знака, список маркируемых артикулов и имя поставки
+	MarkingCodesPath string   `json:"marking_codes_path,omitempty"`
+	MarkedArticles   []string `json:"marked_articles,omitempty"`
+	SupplyName       string   `json:"supply_name"`
+	OrdersInterval   Duration `json:"orders_interval"`
 
 	WebAddr string `json:"web_addr"`
 
@@ -167,6 +181,9 @@ func Defaults() *Config {
 		FirstRunConfirm: true,
 		Confirmed:       false,
 
+		SupplyName:     "Маркированные задания",
+		OrdersInterval: Duration(30 * time.Second),
+
 		WebAddr: "127.0.0.1:8080",
 
 		LogFile:       "logs/stocksync.log",
@@ -212,6 +229,7 @@ func Load(path string) (*Config, error) {
 	if err := cfg.applyEnv(os.LookupEnv); err != nil {
 		return nil, err
 	}
+	cfg.normalizeWarehouses()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -279,12 +297,58 @@ func setDur(dst func(*Config) *Duration) envSetter {
 	}
 }
 
+// склады задаются списком «имя=id» через запятую: имя должно совпадать с выгрузкой.
+func setWarehouses(dst func(*Config) *[]Warehouse) envSetter {
+	return func(c *Config, v string) error {
+		list := make([]Warehouse, 0, 4)
+		for _, part := range strings.Split(v, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			alias, rawID, found := strings.Cut(part, "=")
+			if !found {
+				rawID = alias
+				alias = ""
+			}
+			id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
+			if err != nil {
+				return fmt.Errorf("склад %q: ожидается имя=id, получено %q", part, rawID)
+			}
+			list = append(list, Warehouse{ID: id, Alias: strings.TrimSpace(alias)})
+		}
+		if len(list) == 0 {
+			return fmt.Errorf("пустой список складов")
+		}
+		*dst(c) = list
+		return nil
+	}
+}
+
+func setList(dst func(*Config) *[]string) envSetter {
+	return func(c *Config, v string) error {
+		list := make([]string, 0, 4)
+		for _, part := range strings.Split(v, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				list = append(list, part)
+			}
+		}
+		*dst(c) = list
+		return nil
+	}
+}
+
 var envBindings = []struct {
 	key string
 	set envSetter
 }{
 	{"WB_TOKEN", setStr(func(c *Config) *string { return &c.Token })},
 	{"WB_WAREHOUSE_ID", setInt64(func(c *Config) *int64 { return &c.WarehouseID })},
+	{"WB_WAREHOUSES", setWarehouses(func(c *Config) *[]Warehouse { return &c.Warehouses })},
+	{"MARKING_CODES_PATH", setStr(func(c *Config) *string { return &c.MarkingCodesPath })},
+	{"MARKED_ARTICLES", setList(func(c *Config) *[]string { return &c.MarkedArticles })},
+	{"SUPPLY_NAME", setStr(func(c *Config) *string { return &c.SupplyName })},
+	{"ORDERS_INTERVAL", setDur(func(c *Config) *Duration { return &c.OrdersInterval })},
 	{"WB_CONTENT_URL", setStr(func(c *Config) *string { return &c.ContentURL })},
 	{"WB_MARKETPLACE_URL", setStr(func(c *Config) *string { return &c.MarketplaceURL })},
 	{"WB_COMMON_URL", setStr(func(c *Config) *string { return &c.CommonURL })},
@@ -348,6 +412,47 @@ func (c *Config) applyEnv(lookup func(string) (string, bool)) error {
 	return nil
 }
 
+// у каждого склада своё состояние: отправленный остаток одного склада нельзя
+// считать отправленным для другого.
+func (c *Config) StatePathFor(id int64) string {
+	if len(c.Warehouses) <= 1 {
+		return c.StatePath
+	}
+	ext := filepath.Ext(c.StatePath)
+	return strings.TrimSuffix(c.StatePath, ext) + "-" + strconv.FormatInt(id, 10) + ext
+}
+
+// имена складов из выгрузки: разбор отбрасывает всё, чего нет в конфиге.
+func (c *Config) WarehouseAliases() []string {
+	aliases := make([]string, 0, len(c.Warehouses))
+	for _, w := range c.Warehouses {
+		aliases = append(aliases, w.Alias)
+	}
+	return aliases
+}
+
+func (c *Config) WarehouseAlias(id int64) string {
+	for _, w := range c.Warehouses {
+		if w.ID == id {
+			return w.Alias
+		}
+	}
+	return ""
+}
+
+// один склад остаётся рабочим случаем: список из одного элемента собирается из WB_WAREHOUSE_ID.
+func (c *Config) normalizeWarehouses() {
+	if len(c.Warehouses) == 0 {
+		c.Warehouses = []Warehouse{{ID: c.WarehouseID}}
+	}
+	for i := range c.Warehouses {
+		c.Warehouses[i].Alias = strings.TrimSpace(c.Warehouses[i].Alias)
+	}
+	if c.WarehouseID <= 0 {
+		c.WarehouseID = c.Warehouses[0].ID
+	}
+}
+
 // собирает все проблемы конфигурации разом: человек должен увидеть полный список, а не первую строку.
 func (c *Config) Validate() error {
 	var p Problems
@@ -357,6 +462,25 @@ func (c *Config) Validate() error {
 	}
 	if c.WarehouseID <= 0 {
 		p = append(p, "WB_WAREHOUSE_ID должен быть положительным")
+	}
+	seenID := map[int64]bool{}
+	seenAlias := map[string]bool{}
+	for _, w := range c.Warehouses {
+		if w.ID <= 0 {
+			p = append(p, fmt.Sprintf("склад %q: id должен быть положительным", w.Alias))
+		}
+		if seenID[w.ID] {
+			p = append(p, fmt.Sprintf("склад %d указан дважды", w.ID))
+		}
+		seenID[w.ID] = true
+		if w.Alias == "" {
+			continue
+		}
+		key := strings.ToLower(w.Alias)
+		if seenAlias[key] {
+			p = append(p, fmt.Sprintf("склад %q указан дважды", w.Alias))
+		}
+		seenAlias[key] = true
 	}
 	for name, raw := range map[string]string{
 		"WB_CONTENT_URL":     c.ContentURL,
