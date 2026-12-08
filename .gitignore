@@ -17,6 +17,13 @@ logs/
 dist/
 *.zip
 
+# Мок учебного стенда: окружение и рабочие файлы
+tools/mockstand/.venv/
+tools/mockstand/__pycache__/
+tools/mockstand/stand/__pycache__/
+tools/mockstand/requests.jsonl
+tools/mockstand/stock-state.json
+
 # ОС / редакторы
 .DS_Store
 .idea/

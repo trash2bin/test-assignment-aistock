@@ -34,6 +34,7 @@ func main() {
 	all := flag.Bool("all", false, "показать все задания")
 	statuses := flag.Bool("statuses", false, "статусы всех заданий")
 	verify := flag.Bool("verify", false, "сверить остатки стенда с выгрузкой по складам")
+	dumpFlag := flag.Bool("dump-stocks", false, "выгрузить все остатки складов в /tmp/stocks.json")
 	method := flag.String("method", "GET", "HTTP method")
 	body := flag.String("body", "", "request body")
 	flag.Parse()
@@ -41,6 +42,11 @@ func main() {
 	cfg, err := config.Load("")
 	if err != nil {
 		fmt.Println("config:", err)
+		return
+	}
+
+	if *dumpFlag {
+		dumpAllStocks(cfg)
 		return
 	}
 
@@ -101,6 +107,57 @@ func main() {
 	for _, path := range flag.Args() {
 		do(cfg, *method, path, *body, nil)
 	}
+}
+
+// выгружает все остатки обоих складов, чтобы разбирать расхождения без спешки.
+func dumpAllStocks(cfg *config.Config) {
+	catalog := map[string]int64{}
+	var st struct {
+		Catalog []struct {
+			ChrtID  int64  `json:"chrtId"`
+			Barcode string `json:"barcode"`
+		} `json:"catalog"`
+	}
+	raw, err := os.ReadFile("data/state.json")
+	if err != nil {
+		fmt.Println("состояние:", err)
+		return
+	}
+	_ = json.Unmarshal(raw, &st)
+	ids := make([]int64, 0, len(st.Catalog))
+	for _, c := range st.Catalog {
+		catalog[c.Barcode] = c.ChrtID
+		if _, seen := map[int64]bool{}[c.ChrtID]; !seen {
+			ids = append(ids, c.ChrtID)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	result := map[string]map[int64]int{}
+	for alias, wh := range map[string]int64{"Основной": 918681, "Реутов": 888965} {
+		result[alias] = map[int64]int{}
+		for start := 0; start < len(ids); start += 1000 {
+			end := start + 1000
+			if end > len(ids) {
+				end = len(ids)
+			}
+			body, _ := json.Marshal(map[string]any{"chrtIds": ids[start:end]})
+			var got struct {
+				Stocks []struct {
+					ChrtID int64 `json:"chrtId"`
+					Amount int   `json:"amount"`
+				} `json:"stocks"`
+			}
+			do(cfg, http.MethodPost, fmt.Sprintf("/api/v3/stocks/%d", wh), string(body), &got)
+			for _, s := range got.Stocks {
+				result[alias][s.ChrtID] = s.Amount
+			}
+		}
+		fmt.Printf("%s: прочитано %d позиций\n", alias, len(result[alias]))
+	}
+	out, _ := json.MarshalIndent(result, "", " ")
+	_ = os.WriteFile("/tmp/stocks.json", out, 0o644)
+	fmt.Println("сохранено в /tmp/stocks.json")
 }
 
 // сверяет выгрузку со стендом по складам. Остаток свёрнут по размеру так же,
